@@ -103,42 +103,30 @@ export function Sidebar({
     if (!element) return;
 
     gsap.killTweensOf(element);
+    if (runningCount === 0) return;
 
     if (runningFirst.current) {
       runningFirst.current = false;
-      gsap.set(element, {
-        display: runningCount > 0 ? "flex" : "none",
-        opacity: runningCount > 0 ? 1 : 0,
-      });
-      return;
-    }
-
-    if (runningCount > 0) {
-      gsap.set(element, { display: "flex" });
-      const enter = gsap.from(element, {
+      gsap.from(element, {
         y: 10,
         opacity: 0,
         scale: 0.96,
         duration: 0.3,
         ease: "power3.out",
       });
-
-      return () => {
-        enter.kill();
-      };
+      return;
     }
 
-    const leave = gsap.to(element, {
-      y: 8,
+    const enter = gsap.from(element, {
+      y: 10,
       opacity: 0,
       scale: 0.96,
-      duration: 0.2,
-      ease: "power2.in",
-      onComplete: () => gsap.set(element, { display: "none" }),
+      duration: 0.3,
+      ease: "power3.out",
     });
 
     return () => {
-      leave.kill();
+      enter.kill();
     };
   }, [runningCount]);
 
@@ -175,7 +163,7 @@ export function Sidebar({
         <button
           type="button"
           ref={runningRef}
-          className="running-entry"
+          className={`running-entry${runningCount > 0 ? "" : " is-hidden"}`}
           title={`运行中 ${runningCount} 个 · ${runningLabel}`}
           onClick={() => onNavigate("running")}
         >

@@ -357,6 +357,10 @@ p {
   font-weight: 600;
 }
 
+.running-entry.is-hidden {
+  display: none;
+}
+
 .sidebar.is-collapsed .running-entry {
   gap: 0;
   justify-content: center;
