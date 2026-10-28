@@ -77,6 +77,7 @@ export function VersionsPage({ onToast, onLaunched, onBack }: VersionsPageProps)
   const [loading, setLoading] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [logName, setLogName] = useState("latest.log");
+  const [gameDir, setGameDir] = useState("");
 
   const current = installed.find((entry) => entry.id === selected) ?? installed[0];
   const currentId = current?.id ?? "";
@@ -104,6 +105,20 @@ export function VersionsPage({ onToast, onLaunched, onBack }: VersionsPageProps)
     const timer = window.setTimeout(() => void refresh(), 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let alive = true;
+    downloadApi
+      .getSettings()
+      .then((loaded) => {
+        if (alive) setGameDir(loaded.gameDir);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const refreshResources = useCallback(async () => {
     if (!currentId || !isDesktop()) {
@@ -331,6 +346,7 @@ export function VersionsPage({ onToast, onLaunched, onBack }: VersionsPageProps)
               </div>
             </div>
             <div className="detail-rows">
+              <div className="detail-row"><span>游戏目录</span><span>{gameDir || "—"}</span></div>
               <div className="detail-row"><span>实例目录</span><span>{overview?.path ?? "—"}</span></div>
               <div className="detail-row"><span>实例大小</span><span>{overview ? formatBytes(overview.size) : "—"}</span></div>
               <div className="detail-row"><span>最近修改</span><span>{overview ? dateOf(overview.modified) : "—"}</span></div>

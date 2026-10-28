@@ -3,23 +3,19 @@ import gsap from "gsap";
 import {
   ArrowLeft,
   Box,
-  Check,
   ChevronDown,
   ChevronRight,
   Database,
   Download,
   ExternalLink,
-  FolderOpen,
   Info,
   Package,
   Palette,
-  Play,
   Puzzle,
   RefreshCw,
   Search,
   Sun,
 } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { BackLink } from "../components/BackLink";
 import { DownloadQueue } from "../components/DownloadQueue";
 import { GrassBlock } from "../components/GrassBlock";
@@ -130,6 +126,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
   const [query, setQuery] = useState("");
   const [detail, setDetail] = useState<VersionEntry | null>(null);
   const [draftId, setDraftId] = useState("");
+  const [instanceName, setInstanceName] = useState("");
   const [loaderPick, setLoaderPick] = useState<{ id: string; label: string } | null>(null);
   const [loaderVersions, setLoaderVersions] = useState<LoaderVersion[]>([]);
   const [loaderVersion, setLoaderVersion] = useState("");
@@ -263,12 +260,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     if (!root || !loaded) return;
 
     const ctx = gsap.context(() => {
-      gsap.from(".dl-nav", {
-        x: -8,
-        opacity: 0,
-        duration: 0.3,
-        ease: "power2.out",
-      });
       gsap.from(".dl-toolbar > *", {
         y: 8,
         opacity: 0,
@@ -289,17 +280,29 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         stagger: 0.05,
         ease: "power3.out",
       });
-      gsap.from(".row-list > .row", {
-        y: 10,
-        opacity: 0,
-        duration: 0.3,
-        stagger: { amount: 0.34 },
-        ease: "power3.out",
-      });
     }, root);
 
     return () => ctx.revert();
-  }, [kind, openGroup, loaded]);
+  }, [loaded]);
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+
+    const nav = root.querySelector(".dl-nav");
+    if (!nav) return;
+
+    const enter = gsap.from(nav, {
+      x: -8,
+      opacity: 0,
+      duration: 0.3,
+      ease: "power2.out",
+    });
+
+    return () => {
+      enter.kill();
+    };
+  }, []);
 
   const versions: VersionEntry[] = manifest?.versions ?? [];
   const searched = versions.filter(
@@ -320,22 +323,38 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
       ].filter((row): row is { version: VersionEntry; label: string } => Boolean(row.version))
     : [];
 
-  const startInstall = async (versionId: string) => {
+  const startInstall = async (versionId: string, name: string) => {
     try {
-      await downloadApi.start(versionId);
-      onToast(`已加入下载队列：${versionId}`);
+      await downloadApi.start(versionId, name || undefined);
+      onToast(`已创建实例：${name || versionId}`);
     } catch (error) {
       onToast(errorText(error));
     }
   };
 
+  const nextInstanceName = (base: string) => {
+    if (!installedIds.has(base)) return base;
+    for (let index = 2; index < 1000; index += 1) {
+      const candidate = `${base}-${index}`;
+      if (!installedIds.has(candidate)) return candidate;
+    }
+    return `${base}-copy`;
+  };
+
   const openDetail = (version: VersionEntry) => {
     setDetail(version);
     setDraftId(version.id);
+    setInstanceName(nextInstanceName(version.id));
     setLoaderPick(null);
+    setLoaderVersions([]);
+    setLoaderVersion("");
   };
 
   const openLoader = async (id: string) => {
+    if (loaderPick?.id === id) {
+      setLoaderPick(null);
+      return;
+    }
     const label = LOADERS.find((loader) => loader.id === id)?.label ?? id;
     setLoaderPick({ id, label });
     setLoaderVersions([]);
@@ -358,8 +377,14 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     }
     setLoaderBusy(true);
     try {
-      const versionId = await downloadApi.installLoader(loaderPick.id, gameVersion, loaderVersion);
-      onToast(`已安装 ${versionId}`);
+      const name = instanceName.trim();
+      const versionId = await downloadApi.installLoader(
+        loaderPick.id,
+        gameVersion,
+        loaderVersion,
+        name || undefined
+      );
+      onToast(`已创建实例：${versionId}`);
       setLoaderPick(null);
       setDetail(null);
       refreshInstalled();
@@ -380,7 +405,12 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
       onToast("请输入版本号");
       return;
     }
-    await startInstall(versionId);
+    const name = instanceName.trim();
+    if (!name) {
+      onToast("请填写实例名");
+      return;
+    }
+    await startInstall(versionId, name);
     setDetail(null);
   };
 
@@ -416,29 +446,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     } catch (error) {
       onToast(errorText(error));
     }
-  };
-
-  const pickGameDir = async () => {
-    if (!settings || !desktop) return;
-    try {
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        defaultPath: settings.gameDir,
-        title: "选择游戏目录",
-      });
-      if (typeof picked !== "string") return;
-      const saved = await downloadApi.saveSettings({ ...settings, gameDir: picked });
-      setSettings(saved);
-      refreshInstalled();
-      onToast("游戏目录已更新");
-    } catch (error) {
-      onToast(errorText(error));
-    }
-  };
-
-  const openGameDir = () => {
-    downloadApi.openGameDir().catch((error) => onToast(errorText(error)));
   };
 
   const openQueueWindow = () => {
@@ -477,100 +484,13 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     return { task, isInstalled, busy, percent };
   };
 
-  const installIcon = (versionId: string) => {
-    const { task, isInstalled, busy, percent } = taskState(versionId);
-
-    if (isInstalled) {
-      return (
-        <span className="dl-icon-btn done" title="已安装">
-          <Check size={15} />
-        </span>
-      );
-    }
-
-    if (busy) {
-      return <span className="dl-icon-btn busy">{percent}%</span>;
-    }
-
-    if (task?.phase === "paused") {
-      return (
-        <button
-          type="button"
-          className="dl-icon-btn"
-          title="继续下载"
-          onClick={(event) => {
-            event.stopPropagation();
-            handleResume(task.taskId);
-          }}
-        >
-          <Play size={15} />
-        </button>
-      );
-    }
-
-    return (
-      <button
-        type="button"
-        className="dl-icon-btn"
-        title={task?.phase === "error" ? "重试" : "安装"}
-        onClick={(event) => {
-          event.stopPropagation();
-          void startInstall(versionId);
-        }}
-      >
-        <Download size={15} />
-      </button>
-    );
-  };
-
-  const installButton = (versionId: string) => {
-    const { task, isInstalled, busy, percent } = taskState(versionId);
-
-    if (isInstalled) {
-      return (
-        <button type="button" className="btn outline dl-btn done" disabled>
-          已安装
-        </button>
-      );
-    }
-
-    if (busy) {
-      return (
-        <button type="button" className="btn outline dl-btn" disabled>
-          {percent}%
-        </button>
-      );
-    }
-
-    if (task?.phase === "paused") {
-      return (
-        <button
-          type="button"
-          className="btn outline dl-btn"
-          onClick={(event) => {
-            event.stopPropagation();
-            handleResume(task.taskId);
-          }}
-        >
-          <Play size={14} />
-          继续
-        </button>
-      );
-    }
-
-    return (
-      <button
-        type="button"
-        className="btn outline dl-btn"
-        onClick={(event) => {
-          event.stopPropagation();
-          void startInstall(versionId);
-        }}
-      >
-        <Download size={14} />
-        {task?.phase === "error" ? "重试" : "安装"}
-      </button>
-    );
+  const installState = (versionId: string) => {
+    const { task, busy, percent } = taskState(versionId);
+    if (busy) return <span className="dl-version-state busy">{percent}%</span>;
+    if (task?.phase === "paused") return <span className="dl-version-state">已暂停</span>;
+    if (task?.phase === "error") return <span className="dl-version-state error">失败</span>;
+    if (installedIds.has(versionId)) return <span className="dl-version-state done">已安装</span>;
+    return null;
   };
 
   return (
@@ -639,28 +559,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                 triggerClassName="dl-select"
               />
             </div>
-
-            <div className="dl-tool">
-              <span className="dl-tool-label">游戏目录</span>
-              <button
-                type="button"
-                className="dl-path"
-                title={settings?.gameDir ?? ""}
-                onClick={pickGameDir}
-                disabled={!desktop}
-              >
-                {settings?.gameDir ?? "未设置"}
-              </button>
-              <button
-                type="button"
-                className="queue-btn"
-                aria-label="打开游戏目录"
-                onClick={openGameDir}
-                disabled={!desktop}
-              >
-                <FolderOpen size={13} />
-              </button>
-            </div>
           </div>
 
           <DownloadQueue
@@ -696,12 +594,27 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                     <ArrowLeft size={18} />
                   </button>
                   <GrassBlock size={30} />
-                  <input
-                    className="input dl-detail-id"
-                    value={draftId}
-                    onChange={(event) => setDraftId(event.target.value)}
-                    aria-label="版本号"
-                  />
+                  <div className="dl-detail-fields">
+                    <label className="dl-field">
+                      <span>实例名</span>
+                      <input
+                        className="input dl-detail-id"
+                        value={instanceName}
+                        onChange={(event) => setInstanceName(event.target.value)}
+                        placeholder="用于区分同版本的多个实例"
+                        aria-label="实例名"
+                      />
+                    </label>
+                    <label className="dl-field">
+                      <span>游戏版本</span>
+                      <input
+                        className="input dl-detail-id"
+                        value={draftId}
+                        onChange={(event) => setDraftId(event.target.value)}
+                        aria-label="游戏版本"
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 {LOADERS.map((loader) => (
@@ -755,13 +668,13 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                 <div className="dl-detail-foot">
                   <button type="button" className="btn primary dl-start" onClick={startFromDetail}>
                     <Download size={16} />
-                    {installedIds.has(draftId.trim()) ? "重新下载" : "开始下载"}
+                    创建实例并下载
                   </button>
                 </div>
 
-                {installedIds.has(draftId.trim()) && (
-                  <div className="dl-detail-hint">该版本已安装，重新下载只补齐缺失文件</div>
-                )}
+                <div className="dl-detail-hint">
+                  实例名可自定义，同一游戏版本可重复创建多个实例；加载器会叠加在当前实例上。
+                </div>
               </div>
             ) : (
             <>
@@ -782,7 +695,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                         </div>
                       </div>
                       <div className="dl-latest-actions">
-                        {installIcon(version.id)}
+                        <span className="dl-row-hint">点击选择</span>
                         <button
                           type="button"
                           className="dl-icon-btn"
@@ -847,11 +760,9 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                               {version.id === manifest.latestRelease && (
                                 <span className="badge accent">最新</span>
                               )}
-                              <span className="dl-version-note">
-                                {installedIds.has(version.id) ? "已安装" : ""}
-                              </span>
+                              {installState(version.id)}
                               <span className="dl-version-date">{dateOf(version.releaseTime)}</span>
-                              {installButton(version.id)}
+                              <ChevronRight size={16} className="dl-version-chevron" />
                             </div>
                           ))}
 

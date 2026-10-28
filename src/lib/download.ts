@@ -15,6 +15,7 @@ export type TaskPhase =
 export interface TaskProgress {
   taskId: string;
   versionId: string;
+  instanceId: string;
   phase: TaskPhase;
   doneBytes: number;
   totalBytes: number;
@@ -135,8 +136,9 @@ export function isDesktop() {
 }
 
 export function toLoader(loader: string): "Vanilla" | "Fabric" | "Forge" {
-  if (loader === "fabric" || loader === "quilt") return "Fabric";
-  if (loader === "forge" || loader === "neoforge") return "Forge";
+  const value = loader.trim().toLowerCase();
+  if (value === "fabric" || value === "quilt") return "Fabric";
+  if (value === "forge" || value === "neoforge") return "Forge";
   return "Vanilla";
 }
 
@@ -147,8 +149,8 @@ export const downloadApi = {
   listInstalled() {
     return invoke<InstalledVersion[]>("list_installed");
   },
-  start(versionId: string) {
-    return invoke<void>("start_download", { versionId });
+  start(versionId: string, instanceId?: string) {
+    return invoke<void>("start_download", { versionId, instanceId });
   },
   pause(taskId: string) {
     return invoke<void>("pause_download", { taskId });
@@ -245,8 +247,13 @@ export const downloadApi = {
   listLoaderVersions(loader: string) {
     return invoke<LoaderVersion[]>("list_loader_versions", { loader });
   },
-  installLoader(loader: string, gameVersion: string, loaderVersion: string) {
-    return invoke<string>("install_loader", { loader, gameVersion, loaderVersion });
+  installLoader(loader: string, gameVersion: string, loaderVersion: string, instanceName?: string) {
+    return invoke<string>("install_loader", {
+      loader,
+      gameVersion,
+      loaderVersion,
+      instanceName,
+    });
   },
 };
 
