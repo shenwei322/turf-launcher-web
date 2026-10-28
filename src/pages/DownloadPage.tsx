@@ -18,7 +18,9 @@ import {
 } from "lucide-react";
 import { BackLink } from "../components/BackLink";
 import { DownloadQueue } from "../components/DownloadQueue";
+import { ErrorState } from "../components/ErrorState";
 import { GrassBlock } from "../components/GrassBlock";
+import { LoadingState } from "../components/LoadingState";
 import { Select } from "../components/Select";
 import type { DownloadKind } from "../data";
 import {
@@ -651,7 +653,9 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                           {entry.stable && <span className="badge">稳定</span>}
                         </button>
                       ))}
-                      {loaderVersions.length === 0 && <div className="empty">正在读取加载器版本</div>}
+                      {loaderVersions.length === 0 && (
+                        <LoadingState label="正在读取加载器版本" />
+                      )}
                     </div>
                     <button
                       type="button"
@@ -715,15 +719,11 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
               )}
 
               {!desktop && <div className="empty">下载功能需在桌面窗口中运行</div>}
-              {desktop && loading && !manifest && <div className="empty">正在获取版本清单</div>}
+              {desktop && loading && !manifest && (
+                <LoadingState label="正在获取版本清单" hint="从下载源读取 Minecraft 版本列表" />
+              )}
               {desktop && loadError && !manifest && (
-                <div className="empty">
-                  {loadError}
-                  <button type="button" className="btn outline" onClick={() => loadManifest(true)}>
-                    <RefreshCw size={14} />
-                    重试
-                  </button>
-                </div>
+                <ErrorState message={loadError} onRetry={() => loadManifest(true)} />
               )}
 
               {manifest &&
@@ -859,8 +859,10 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                 );
               })}
 
-              {projectLoading && projects.length === 0 && <div className="empty">正在搜索资源</div>}
-              {projectError && <div className="empty">{projectError}</div>}
+              {projectLoading && projects.length === 0 && (
+                <LoadingState label="正在搜索资源" hint="按关键词检索 Modrinth" />
+              )}
+              {projectError && <ErrorState message={projectError} />}
               {!projectLoading && !projectError && projects.length === 0 && (
                 <div className="empty">{KIND_EMPTY[kind]}</div>
               )}
