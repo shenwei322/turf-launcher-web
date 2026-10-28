@@ -69,6 +69,67 @@ export interface GameStatus {
   startedAt: number;
 }
 
+export interface AccountInfo {
+  id: string;
+  username: string;
+  uuid: string;
+  accountType: string;
+  expiresAt: number;
+}
+
+export interface DeviceCode {
+  userCode: string;
+  verificationUri: string;
+  deviceCode: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface ResourceFile {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  enabled: boolean;
+  modified: number;
+  version: string;
+  description: string;
+}
+
+export interface WorldInfo {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  modified: number;
+  mode: string;
+  version: string;
+}
+
+export interface InstanceOverview {
+  versionId: string;
+  path: string;
+  size: number;
+  modified: number;
+  loader: string;
+  hasJar: boolean;
+}
+
+export interface InstanceResources {
+  mods: ResourceFile[];
+  resourcepacks: ResourceFile[];
+  shaders: ResourceFile[];
+  datapacks: ResourceFile[];
+  worlds: WorldInfo[];
+  logs: string[];
+  options: Record<string, string>;
+}
+
+export interface LoaderVersion {
+  version: string;
+  stable: boolean;
+}
+
 export function isDesktop() {
   return "__TAURI_INTERNALS__" in window;
 }
@@ -138,6 +199,54 @@ export const downloadApi = {
   },
   openQueueWindow() {
     return invoke<void>("open_download_window");
+  },
+  listAccounts() {
+    return invoke<{ accounts: AccountInfo[]; activeId: string }>("list_accounts");
+  },
+  addOfflineAccount(username: string) {
+    return invoke<AccountInfo>("add_offline_account", { username });
+  },
+  selectAccount(id: string) {
+    return invoke<void>("select_account", { id });
+  },
+  removeAccount(id: string) {
+    return invoke<void>("remove_account", { id });
+  },
+  startMicrosoftLogin() {
+    return invoke<DeviceCode>("start_microsoft_login");
+  },
+  finishMicrosoftLogin(device: DeviceCode) {
+    return invoke<AccountInfo>("finish_microsoft_login", { device });
+  },
+  instanceOverview(versionId: string) {
+    return invoke<InstanceOverview>("instance_overview", { versionId });
+  },
+  instanceResources(versionId: string) {
+    return invoke<InstanceResources>("instance_resources", { versionId });
+  },
+  setResourceEnabled(path: string, enabled: boolean) {
+    return invoke<string>("set_resource_enabled", { path, enabled });
+  },
+  deleteResource(path: string) {
+    return invoke<void>("delete_resource", { path });
+  },
+  deleteInstance(versionId: string) {
+    return invoke<void>("delete_instance", { versionId });
+  },
+  openPath(path: string) {
+    return invoke<void>("open_path", { path });
+  },
+  readInstanceLog(name: string) {
+    return invoke<string[]>("read_instance_log", { name });
+  },
+  gameMemory() {
+    return invoke<number | null>("game_memory");
+  },
+  listLoaderVersions(loader: string) {
+    return invoke<LoaderVersion[]>("list_loader_versions", { loader });
+  },
+  installLoader(loader: string, gameVersion: string, loaderVersion: string) {
+    return invoke<string>("install_loader", { loader, gameVersion, loaderVersion });
   },
 };
 

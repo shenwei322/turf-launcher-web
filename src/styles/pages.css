@@ -807,6 +807,57 @@
   text-align: center;
 }
 
+.dl-loader-pick {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.dl-loader-pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.dl-loader-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 2px 0 12px;
+}
+
+.dl-loader-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.dl-loader-item:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.dl-loader-item.on {
+  color: var(--accent);
+  border-color: rgba(63, 157, 87, 0.45);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
 .dl-version-id {
   font-size: 12.5px;
   font-weight: 600;
@@ -1157,8 +1208,123 @@
   background: #efe7df;
 }
 
-.account-row .row-actions {
+.account-row .row-actions,
+.row-actions.always {
   opacity: 1;
+}
+
+.account-add {
+  padding: 18px;
+  margin-bottom: 14px;
+}
+
+.account-add-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.account-add-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.account-add-option {
+  min-width: 0;
+}
+
+.account-add-option p,
+.account-device p {
+  margin: 6px 0 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.account-offline-form {
+  display: flex;
+  gap: 8px;
+}
+
+.account-offline-form .input {
+  flex: 1;
+}
+
+.account-device {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+}
+
+.account-device > div {
+  flex: 1;
+}
+
+.account-code {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.account-device-wait {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.account-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 16px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.btn.danger {
+  color: #b45454;
+  border-color: #edd6d6;
+  background: #fffafa;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: #fff0f0;
+}
+
+.section-caption,
+.setting-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.setting-note {
+  line-height: 1.7;
+  margin: 14px 0;
+}
+
+.detail-row > span:last-child {
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .row-date.expired {

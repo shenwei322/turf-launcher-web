@@ -34,6 +34,7 @@ import {
   watchProgress,
   type InstalledVersion,
   type LauncherSettings,
+  type LoaderVersion,
   type ManifestView,
   type ProjectHit,
   type TaskProgress,
@@ -84,10 +85,10 @@ const GROUPS: { id: VersionGroup; label: string }[] = [
 const GROUP_PAGE = 40;
 
 const LOADERS: { id: string; label: string; note: string; available: boolean }[] = [
-  { id: "forge", label: "Forge", note: "暂不支持", available: false },
-  { id: "neoforge", label: "NeoForge", note: "暂不支持", available: false },
-  { id: "fabric", label: "Fabric", note: "暂不支持", available: false },
-  { id: "optifine", label: "OptiFine", note: "无", available: false },
+  { id: "fabric", label: "Fabric", note: "选择加载器版本后安装", available: true },
+  { id: "quilt", label: "Quilt", note: "选择加载器版本后安装", available: true },
+  { id: "forge", label: "Forge", note: "需要官方安装器", available: false },
+  { id: "neoforge", label: "NeoForge", note: "需要官方安装器", available: false },
 ];
 
 const MIRRORS = [
@@ -129,6 +130,10 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
   const [query, setQuery] = useState("");
   const [detail, setDetail] = useState<VersionEntry | null>(null);
   const [draftId, setDraftId] = useState("");
+  const [loaderPick, setLoaderPick] = useState<{ id: string; label: string } | null>(null);
+  const [loaderVersions, setLoaderVersions] = useState<LoaderVersion[]>([]);
+  const [loaderVersion, setLoaderVersion] = useState("");
+  const [loaderBusy, setLoaderBusy] = useState(false);
 
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
   const [manifest, setManifest] = useState<ManifestView | null>(null);
@@ -327,6 +332,42 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
   const openDetail = (version: VersionEntry) => {
     setDetail(version);
     setDraftId(version.id);
+    setLoaderPick(null);
+  };
+
+  const openLoader = async (id: string) => {
+    const label = LOADERS.find((loader) => loader.id === id)?.label ?? id;
+    setLoaderPick({ id, label });
+    setLoaderVersions([]);
+    setLoaderVersion("");
+    try {
+      const list = await downloadApi.listLoaderVersions(id);
+      setLoaderVersions(list);
+      setLoaderVersion(list.find((entry) => entry.stable)?.version ?? list[0]?.version ?? "");
+    } catch (error) {
+      onToast(errorText(error));
+    }
+  };
+
+  const installLoader = async () => {
+    if (!loaderPick || !loaderVersion) return;
+    const gameVersion = draftId.trim();
+    if (!gameVersion) {
+      onToast("请先填写原版版本号");
+      return;
+    }
+    setLoaderBusy(true);
+    try {
+      const versionId = await downloadApi.installLoader(loaderPick.id, gameVersion, loaderVersion);
+      onToast(`已安装 ${versionId}`);
+      setLoaderPick(null);
+      setDetail(null);
+      refreshInstalled();
+    } catch (error) {
+      onToast(errorText(error));
+    } finally {
+      setLoaderBusy(false);
+    }
   };
 
   const startFromDetail = async () => {
@@ -668,13 +709,48 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                     type="button"
                     className="dl-loader"
                     key={loader.id}
-                    disabled={!loader.available}
+                    disabled={!loader.available || loaderBusy}
+                    onClick={() => openLoader(loader.id)}
                   >
                     <span className="dl-loader-name">{loader.label}</span>
                     <span className="dl-loader-note">{loader.note}</span>
                     {loader.available && <ChevronRight size={16} />}
                   </button>
                 ))}
+
+                {loaderPick && (
+                  <section className="dl-loader-pick">
+                    <div className="dl-loader-pick-head">
+                      <span>{loaderPick.label} 版本</span>
+                      <button type="button" className="btn plain" onClick={() => setLoaderPick(null)}>
+                        收起
+                      </button>
+                    </div>
+                    <div className="dl-loader-list">
+                      {loaderVersions.map((entry) => (
+                        <button
+                          key={entry.version}
+                          type="button"
+                          className={`dl-loader-item${entry.version === loaderVersion ? " on" : ""}`}
+                          onClick={() => setLoaderVersion(entry.version)}
+                        >
+                          {entry.version}
+                          {entry.stable && <span className="badge">稳定</span>}
+                        </button>
+                      ))}
+                      {loaderVersions.length === 0 && <div className="empty">正在读取加载器版本</div>}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={!loaderVersion || loaderBusy}
+                      onClick={installLoader}
+                    >
+                      <Download size={14} />
+                      {loaderBusy ? "正在安装" : `安装 ${loaderPick.label} ${loaderVersion}`}
+                    </button>
+                  </section>
+                )}
 
                 <div className="dl-detail-foot">
                   <button type="button" className="btn primary dl-start" onClick={startFromDetail}>

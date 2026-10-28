@@ -8,13 +8,7 @@ import { HomePage } from "./pages/HomePage";
 import { RunningPage } from "./pages/RunningPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { VersionsPage } from "./pages/VersionsPage";
-import {
-  accounts as initialAccounts,
-  loaderLabel,
-  type Account,
-  type Loader,
-  type RunningGame,
-} from "./data";
+import { loaderLabel, type Account, type Loader, type RunningGame } from "./data";
 import { downloadApi, isDesktop, toLoader, type GameStatus } from "./lib/download";
 import type { PageId } from "./types";
 import "./styles/pages.css";
@@ -35,11 +29,17 @@ export default function App() {
   const [page, setPage] = useState<PageId>(pageFromHash);
   const [collapsed, setCollapsed] = useState(true);
   const [toast, setToast] = useState<ToastState | null>(null);
-  const [accountList, setAccountList] = useState<Account[]>(initialAccounts);
-  const [activeAccountId, setActiveAccountId] = useState(initialAccounts[0].id);
+  const [accountList, setAccountList] = useState<Account[]>([]);
+  const [activeAccountId, setActiveAccountId] = useState("");
   const [running, setRunning] = useState<RunningGame[]>([]);
 
-  const activeAccount = accountList.find((account) => account.id === activeAccountId) ?? accountList[0];
+  const activeAccount = accountList.find((account) => account.id === activeAccountId) ?? {
+    id: "loading",
+    name: "Player",
+    type: "离线账户",
+    uuid: "",
+    tone: 0,
+  };
 
   const mainRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -64,8 +64,6 @@ export default function App() {
         loader,
         pid: status.pid,
         startedAt: status.startedAt,
-        memory: "—",
-        cpu: "—",
       },
     ]);
     navigate("running");
@@ -94,6 +92,35 @@ export default function App() {
     window.location.hash = "versions/logs";
     showToast(`打开 ${game.versionId} 的日志`);
   };
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const sync = () => {
+      downloadApi
+        .listAccounts()
+        .then((data) => {
+          setAccountList(
+            data.accounts.map((account) => ({
+              id: account.id,
+              name: account.username,
+              type: account.accountType as Account["type"],
+              uuid: account.uuid,
+              tone: account.uuid.length % 8,
+              status: account.accountType === "离线账户" ? "本地可用" : "正版账户",
+            }))
+          );
+          setActiveAccountId(data.activeId);
+        })
+        .catch(() => undefined);
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    const timer = window.setInterval(sync, 10000);
+    return () => {
+      window.removeEventListener("focus", sync);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setPage(pageFromHash());
@@ -126,8 +153,6 @@ export default function App() {
             loader: match ? toLoader(match.loader) : "Vanilla",
             pid: status.pid,
             startedAt: status.startedAt,
-            memory: "—",
-            cpu: "—",
           },
         ]);
       } catch {
@@ -213,14 +238,7 @@ export default function App() {
               <VersionsPage onToast={showToast} onLaunched={startGame} onBack={goHome} />
             )}
             {page === "account" && (
-              <AccountPage
-                accounts={accountList}
-                activeId={activeAccountId}
-                onToast={showToast}
-                onActivate={setActiveAccountId}
-                onAdd={(account) => setAccountList((prev) => [...prev, account])}
-                onBack={goHome}
-              />
+              <AccountPage onToast={showToast} onBack={goHome} />
             )}
             {page === "settings" && <SettingsPage onToast={showToast} onBack={goHome} />}
           </div>

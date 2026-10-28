@@ -1,39 +1,30 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import gsap from "gsap";
+import { useCallback, useEffect, useState } from "react";
 import {
   ChevronRight,
-  Download,
+  Copy,
   FolderOpen,
-  MoreHorizontal,
   Play,
-  Plus,
+  RefreshCw,
   Search,
   Trash2,
 } from "lucide-react";
 import { BackLink } from "../components/BackLink";
 import { GrassBlock } from "../components/GrassBlock";
-import { Segmented } from "../components/Segmented";
 import { Toggle } from "../components/Toggle";
 import {
-  LAUNCH_STEPS,
-  loaderLabel,
-  logLines,
-  resourcesFor,
-  versions,
+  downloadApi,
+  formatBytes,
+  isDesktop,
+  toLoader,
+  type GameStatus,
+  type InstanceOverview,
   type InstanceResources,
-  type Loader,
-} from "../data";
-import { downloadApi, isDesktop, type GameStatus } from "../lib/download";
+  type InstalledVersion,
+  type ResourceFile,
+} from "../lib/download";
+import type { Loader } from "../data";
 
-type Filter = "全部" | "原版" | "Fabric" | "Forge";
 type Tab = "overview" | "mods" | "resourcepacks" | "shaders" | "worlds" | "logs" | "settings";
-
-const FILTERS: { value: Filter; label: string }[] = [
-  { value: "全部", label: "全部" },
-  { value: "原版", label: "原版" },
-  { value: "Fabric", label: "Fabric" },
-  { value: "Forge", label: "Forge" },
-];
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "overview", label: "概览" },
@@ -45,90 +36,97 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "settings", label: "设置" },
 ];
 
-interface VersionsPageProps {
-  onToast: (message: string) => void;
-  onLaunched: (versionId: string, loader: Loader, status: GameStatus) => void;
-  onBack: () => void;
-}
+const EMPTY: InstanceResources = {
+  mods: [],
+  resourcepacks: [],
+  shaders: [],
+  datapacks: [],
+  worlds: [],
+  logs: [],
+  options: {},
+};
 
 function readTab(): Tab {
   const value = window.location.hash.replace(/^#\/?/, "").split("/")[1];
   return TABS.some((tab) => tab.id === value) ? (value as Tab) : "overview";
 }
 
-function rangeStyle(value: number, min: number, max: number) {
-  const percent = ((value - min) / (max - min)) * 100;
-  return {
-    background: `linear-gradient(to right, var(--accent) 0%, var(--accent) ${percent}%, #e4e8ed ${percent}%, #e4e8ed 100%)`,
-  };
+function dateOf(seconds: number) {
+  if (!seconds) return "未知";
+  return new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false });
 }
 
-function cloneResources(): Record<string, InstanceResources> {
-  const map: Record<string, InstanceResources> = {};
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
 
-  for (const version of versions) {
-    const key = `${version.id}:${version.loader}`;
-    const base = resourcesFor(version.id, version.loader);
-    map[key] = {
-      mods: base.mods.map((item) => ({ ...item })),
-      packs: base.packs.map((item) => ({ ...item })),
-      shaders: base.shaders.map((item) => ({ ...item })),
-      worlds: base.worlds.map((item) => ({ ...item })),
-      memory: base.memory,
-      jvmArgs: base.jvmArgs,
-      preLaunch: base.preLaunch,
-    };
-  }
-
-  return map;
+interface VersionsPageProps {
+  onToast: (message: string) => void;
+  onLaunched: (versionId: string, loader: Loader, status: GameStatus) => void;
+  onBack: () => void;
 }
 
 export function VersionsPage({ onToast, onLaunched, onBack }: VersionsPageProps) {
   const [tab, setTab] = useState<Tab>(readTab);
-  const [selected, setSelected] = useState(0);
-  const [filter, setFilter] = useState<Filter>("全部");
+  const [installed, setInstalled] = useState<InstalledVersion[]>([]);
+  const [selected, setSelected] = useState("");
   const [query, setQuery] = useState("");
-  const [modQuery, setModQuery] = useState("");
-  const [packQuery, setPackQuery] = useState("");
-  const [resourcesByKey, setResourcesByKey] = useState<Record<string, InstanceResources>>(cloneResources);
+  const [resourceQuery, setResourceQuery] = useState("");
+  const [overview, setOverview] = useState<InstanceOverview | null>(null);
+  const [resources, setResources] = useState<InstanceResources>(EMPTY);
+  const [loading, setLoading] = useState(false);
   const [launching, setLaunching] = useState(false);
-  const [launchProgress, setLaunchProgress] = useState(0);
-  const [launchStatus, setLaunchStatus] = useState("");
-  const rootRef = useRef<HTMLDivElement>(null);
-  const launchTween = useRef<gsap.core.Tween | null>(null);
+  const [logName, setLogName] = useState("latest.log");
 
-  const keyword = query.trim().toLowerCase();
-  const list = versions.filter((version) => {
-    const byLoader = filter === "全部" || loaderLabel[version.loader] === filter;
-    const byQuery =
-      !keyword ||
-      version.id.toLowerCase().includes(keyword) ||
-      version.note.toLowerCase().includes(keyword);
-    return byLoader && byQuery;
+  const current = installed.find((entry) => entry.id === selected) ?? installed[0];
+  const currentId = current?.id ?? "";
+  const loader = current ? toLoader(current.loader) : "Vanilla";
+  const filtered = installed.filter((entry) => {
+    const keyword = query.trim().toLowerCase();
+    return !keyword || entry.id.toLowerCase().includes(keyword) || entry.loader.toLowerCase().includes(keyword);
   });
 
-  const current = versions[selected];
-  const instanceKey = `${current.id}:${current.loader}`;
-  const resources = resourcesByKey[instanceKey];
-  const supportsMods = current.loader !== "Vanilla";
-  const enabledMods = resources.mods.filter((mod) => mod.enabled).length;
-  const enabledPacks = resources.packs.filter((pack) => pack.enabled).length;
-  const enabledShaders = resources.shaders.filter((shader) => shader.enabled).length;
+  const refresh = useCallback(async () => {
+    if (!isDesktop()) return;
+    setLoading(true);
+    try {
+      const list = await downloadApi.listInstalled();
+      setInstalled(list);
+      setSelected((value) => (list.some((entry) => entry.id === value) ? value : list[0]?.id ?? ""));
+    } catch (error) {
+      onToast(errorText(error));
+    } finally {
+      setLoading(false);
+    }
+  }, [onToast]);
 
-  const modKeyword = modQuery.trim().toLowerCase();
-  const visibleMods = resources.mods.filter(
-    (mod) => !modKeyword || mod.name.toLowerCase().includes(modKeyword)
-  );
+  useEffect(() => {
+    const timer = window.setTimeout(() => void refresh(), 0);
+    return () => window.clearTimeout(timer);
+  }, [refresh]);
 
-  const packKeyword = packQuery.trim().toLowerCase();
-  const visiblePacks = resources.packs.filter(
-    (pack) => !packKeyword || pack.name.toLowerCase().includes(packKeyword)
-  );
+  const refreshResources = useCallback(async () => {
+    if (!currentId || !isDesktop()) {
+      setResources(EMPTY);
+      setOverview(null);
+      return;
+    }
+    try {
+      const [nextOverview, nextResources] = await Promise.all([
+        downloadApi.instanceOverview(currentId),
+        downloadApi.instanceResources(currentId),
+      ]);
+      setOverview(nextOverview);
+      setResources(nextResources);
+    } catch (error) {
+      onToast(errorText(error));
+    }
+  }, [currentId, onToast]);
 
-  const seed = current.id
-    .split("")
-    .reduce((acc, char) => (acc * 31 + char.charCodeAt(0)) % 997, 7);
-  const size = (1.1 + (seed % 23) / 10).toFixed(1);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void refreshResources(), 0);
+    return () => window.clearTimeout(timer);
+  }, [refreshResources]);
 
   useEffect(() => {
     const sync = () => setTab(readTab());
@@ -136,307 +134,191 @@ export function VersionsPage({ onToast, onLaunched, onBack }: VersionsPageProps)
     return () => window.removeEventListener("hashchange", sync);
   }, []);
 
-  useEffect(() => {
-    if (readTab() !== tab) {
-      window.location.hash = tab === "overview" ? "versions" : `versions/${tab}`;
-    }
-  }, [tab]);
-
-  useEffect(() => {
-    rootRef.current?.closest(".main")?.scrollTo({ top: 0 });
-  }, [tab]);
-
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-
-    const ctx = gsap.context(() => {
-      if (tab === "overview") {
-        gsap.from(".filter-bar > *", {
-          y: 10,
-          opacity: 0,
-          duration: 0.4,
-          stagger: 0.05,
-          ease: "power3.out",
-        });
-        gsap.from(".row", {
-          y: 12,
-          opacity: 0,
-          duration: 0.4,
-          stagger: 0.03,
-          ease: "power3.out",
-          delay: 0.05,
-        });
-        gsap.from(".detail", {
-          x: 16,
-          opacity: 0,
-          duration: 0.52,
-          ease: "power3.out",
-          delay: 0.12,
-        });
-        return;
-      }
-
-      gsap.from(".instance-view > *", {
-        y: 10,
-        opacity: 0,
-        duration: 0.34,
-        stagger: 0.04,
-        ease: "power3.out",
-        delay: 0.04,
-      });
-    }, root);
-
-    return () => ctx.revert();
-  }, [tab]);
-
-  useEffect(
-    () => () => {
-      launchTween.current?.kill();
-    },
-    []
-  );
-
-  const patchResources = (patch: Partial<InstanceResources>) => {
-    setResourcesByKey((prev) => ({
-      ...prev,
-      [instanceKey]: { ...prev[instanceKey], ...patch },
-    }));
-  };
-
-  const toggleMod = (id: string, value: boolean) => {
-    patchResources({
-      mods: resources.mods.map((mod) => (mod.id === id ? { ...mod, enabled: value } : mod)),
-    });
-  };
-
-  const togglePack = (id: string, value: boolean) => {
-    patchResources({
-      packs: resources.packs.map((pack) => (pack.id === id ? { ...pack, enabled: value } : pack)),
-    });
-  };
-
-  const toggleShader = (id: string, value: boolean) => {
-    patchResources({
-      shaders: resources.shaders.map((shader) =>
-        shader.id === id ? { ...shader, enabled: value } : shader
-      ),
-    });
-  };
-
-  const handleLaunch = async () => {
-    if (launching) return;
-
-    if (!isDesktop()) {
-      onToast("启动游戏需在桌面窗口中运行");
-      return;
-    }
-
-    setLaunching(true);
-    setLaunchProgress(0);
-    setLaunchStatus(LAUNCH_STEPS[0][1]);
-
-    const state = { value: 0 };
-    launchTween.current = gsap.to(state, {
-      value: 86,
-      duration: 2.4,
-      ease: "power1.out",
-      onUpdate: () => {
-        setLaunchProgress(state.value);
-        const step =
-          LAUNCH_STEPS.find(([limit]) => state.value <= limit) ?? LAUNCH_STEPS[LAUNCH_STEPS.length - 1];
-        setLaunchStatus(step[1]);
-      },
-    });
-
-    try {
-      const status = await downloadApi.startGame(current.id);
-      launchTween.current?.kill();
-      setLaunchProgress(100);
-      setLaunchStatus("游戏已启动");
-      setLaunching(false);
-      onLaunched(current.id, current.loader, status);
-      onToast(`已启动 ${current.id} · ${loaderLabel[current.loader]}`);
-    } catch (error) {
-      launchTween.current?.kill();
-      setLaunching(false);
-      setLaunchProgress(0);
-      setLaunchStatus("");
-      onToast(error instanceof Error ? error.message : String(error));
-    }
-  };
-
   const goTab = (next: Tab) => {
     setTab(next);
+    window.location.hash = next === "overview" ? "versions" : `versions/${next}`;
   };
 
-  const tabLabel = TABS.find((item) => item.id === tab)?.label ?? "概览";
-  const isSubPage = tab !== "overview";
-
-  const headActions = () => {
-    if (tab === "overview") {
-      return (
-        <>
-          <button type="button" className="btn outline" onClick={() => onToast("整合包导入规划中")}>
-            <Download size={15} />
-            导入整合包
-          </button>
-          <button type="button" className="btn primary" onClick={() => onToast("新建实例向导尚未接入")}>
-            <Plus size={15} />
-            新建实例
-          </button>
-        </>
-      );
+  const toggle = async (file: ResourceFile, enabled: boolean) => {
+    try {
+      await downloadApi.setResourceEnabled(file.path, enabled);
+      await refreshResources();
+      onToast(`${enabled ? "已启用" : "已禁用"} ${file.name}`);
+    } catch (error) {
+      onToast(errorText(error));
     }
+  };
 
-    if (tab === "mods") {
-      return (
-        <button
-          type="button"
-          className="btn primary"
-          onClick={() => (supportsMods ? onToast("从 Modrinth 搜索安装") : onToast("原版实例不加载 Mod"))}
-        >
-          <Plus size={15} />
-          安装 Mod
-        </button>
-      );
+  const removeFile = async (file: ResourceFile) => {
+    if (!window.confirm(`删除 ${file.name}？此操作不可撤销。`)) return;
+    try {
+      await downloadApi.deleteResource(file.path);
+      await refreshResources();
+      onToast("文件已删除");
+    } catch (error) {
+      onToast(errorText(error));
     }
+  };
 
-    if (tab === "logs") {
-      return (
-        <>
-          <button type="button" className="btn outline" onClick={() => onToast("已复制最近 200 行日志")}>
-            复制日志
-          </button>
-          <button type="button" className="btn primary" onClick={() => onToast("崩溃分析：NoClassDefFoundError")}>
-            分析崩溃
-          </button>
-        </>
-      );
+  const open = (path: string) => {
+    downloadApi.openPath(path).catch((error) => onToast(errorText(error)));
+  };
+
+  const launch = async () => {
+    if (!currentId || launching) return;
+    setLaunching(true);
+    try {
+      const status = await downloadApi.startGame(currentId);
+      onLaunched(currentId, loader, status);
+    } catch (error) {
+      onToast(errorText(error));
+    } finally {
+      setLaunching(false);
     }
+  };
 
-    if (tab === "settings") {
-      return (
-        <button type="button" className="btn primary" onClick={() => onToast(`已保存 ${current.id} 的启动设置`)}>
-          保存设置
-        </button>
-      );
+  const removeInstance = async () => {
+    if (!currentId || !window.confirm(`删除实例 ${currentId}？只会删除 versions 下的该版本目录。`)) return;
+    try {
+      await downloadApi.deleteInstance(currentId);
+      setSelected("");
+      await refresh();
+      goTab("overview");
+      onToast("实例已删除");
+    } catch (error) {
+      onToast(errorText(error));
     }
+  };
 
+  const copyLogs = async () => {
+    await navigator.clipboard.writeText(resources.logs.join("\n"));
+    onToast("已复制当前日志");
+  };
+
+  const changeLog = async (name: string) => {
+    setLogName(name);
+    try {
+      const lines = await downloadApi.readInstanceLog(name);
+      setResources((previous) => ({ ...previous, logs: lines }));
+    } catch (error) {
+      onToast(errorText(error));
+    }
+  };
+
+  const visibleFiles = (files: ResourceFile[]) => {
+    const keyword = resourceQuery.trim().toLowerCase();
+    return files.filter((file) => !keyword || file.name.toLowerCase().includes(keyword));
+  };
+
+  const fileRows = (files: ResourceFile[], label: string) => {
+    const visible = visibleFiles(files);
     return (
-      <button
-        type="button"
-        className="btn outline"
-        onClick={() =>
-          onToast(
-            tab === "resourcepacks"
-              ? "导入资源包"
-              : tab === "shaders"
-                ? "导入光影"
-                : "新建世界"
-          )
-        }
-      >
-        <Plus size={15} />
-        {tab === "resourcepacks" ? "导入资源包" : tab === "shaders" ? "导入光影" : "新建世界"}
-      </button>
+      <>
+        <div className="mods-bar">
+          <div className="search">
+            <Search size={15} />
+            <input
+              className="input"
+              placeholder={`搜索${label}`}
+              value={resourceQuery}
+              onChange={(event) => setResourceQuery(event.target.value)}
+            />
+          </div>
+          <span className="mods-count">{files.filter((file) => file.enabled).length} / {files.length} 启用</span>
+        </div>
+        <div className="row-list">
+          {visible.map((file) => (
+            <div className="row pack-row" key={file.id}>
+              <span className="mod-mark">{file.name.slice(0, 1).toUpperCase()}</span>
+              <div className="row-main">
+                <div className="row-title">
+                  {file.name}
+                  {file.version && <span className="badge">{file.version}</span>}
+                </div>
+                <div className="row-sub">{file.description || dateOf(file.modified)}</div>
+              </div>
+              <span className="row-meta">{formatBytes(file.size)}</span>
+              <Toggle checked={file.enabled} onChange={(value) => toggle(file, value)} label={`启用 ${file.name}`} />
+              <button type="button" className="icon-btn" title="删除" onClick={() => removeFile(file)}>
+                <Trash2 size={15} />
+              </button>
+            </div>
+          ))}
+          {visible.length === 0 && <div className="empty">{files.length ? `没有匹配的${label}` : `游戏目录中还没有${label}`}</div>}
+        </div>
+      </>
     );
   };
 
+  const title = TABS.find((entry) => entry.id === tab)?.label ?? "概览";
+  const isSubPage = tab !== "overview";
+  const selectedVersion = currentId || "未选择";
+
   return (
-    <div className="page" ref={rootRef}>
+    <div className="page">
       <header className="page-head">
         <div>
-          {isSubPage ? (
-            <BackLink onBack={() => goTab("overview")} label="返回实例" />
-          ) : (
-            <BackLink onBack={onBack} />
-          )}
+          {isSubPage ? <BackLink onBack={() => goTab("overview")} label="返回实例" /> : <BackLink onBack={onBack} />}
           <h1 className="page-title">
-            {isSubPage ? tabLabel : "实例管理"}
-            {isSubPage && (
-              <span className="badge accent">
-                {current.id} · {loaderLabel[current.loader]}
-              </span>
-            )}
+            {isSubPage ? title : "实例管理"}
+            {isSubPage && <span className="badge accent">{selectedVersion} · {current?.loader || "原版"}</span>}
           </h1>
         </div>
-        <div className="head-actions">{headActions()}</div>
+        <div className="head-actions">
+          <button type="button" className="btn outline" onClick={() => { void refresh(); void refreshResources(); }} disabled={loading}>
+            <RefreshCw size={15} />
+            刷新
+          </button>
+          {tab === "logs" && (
+            <button type="button" className="btn outline" onClick={copyLogs}>
+              <Copy size={15} />
+              复制日志
+            </button>
+          )}
+        </div>
       </header>
 
       {tab === "overview" && (
         <div className="split">
           <div>
             <div className="filter-bar">
-              <Segmented value={filter} options={FILTERS} onChange={setFilter} />
+              <span className="section-caption">本地已安装版本</span>
               <div className="search">
                 <Search size={15} />
-                <input
-                  className="input"
-                  placeholder="搜索版本"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
+                <input className="input" placeholder="搜索版本或加载器" value={query} onChange={(event) => setQuery(event.target.value)} />
               </div>
             </div>
-
             <div className="row-list">
-              {list.map((version) => {
-                const index = versions.indexOf(version);
-                return (
-                  <div
-                    key={`${version.id}-${version.loader}`}
-                    role="button"
-                    tabIndex={0}
-                    className={`row row-version${index === selected ? " on" : ""}`}
-                    onClick={() => setSelected(index)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") setSelected(index);
-                    }}
-                  >
-                    <GrassBlock size={26} />
-
-                    <div className="row-main">
-                      <div className="row-title">
-                        {version.id}
-                        <span className={`badge${version.loader !== "Vanilla" ? " accent" : ""}`}>
-                          {loaderLabel[version.loader]}
-                        </span>
-                        {version.channel === "快照" && <span className="badge warn">快照</span>}
-                      </div>
-                      <div className="row-sub">{version.note}</div>
+              {filtered.map((entry) => (
+                <div
+                  key={entry.id}
+                  role="button"
+                  tabIndex={0}
+                  className={`row row-version${entry.id === currentId ? " on" : ""}`}
+                  onClick={() => setSelected(entry.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") setSelected(entry.id);
+                  }}
+                >
+                  <GrassBlock size={26} />
+                  <div className="row-main">
+                    <div className="row-title">
+                      {entry.id}
+                      <span className={`badge${entry.loader !== "vanilla" ? " accent" : ""}`}>{entry.loader}</span>
+                      {!entry.hasJar && <span className="badge warn">缺少客户端</span>}
                     </div>
-
-                    <span className="row-date">{version.date}</span>
-
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="打开目录"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onToast(`打开 versions\\${version.id}`);
-                        }}
-                      >
-                        <FolderOpen size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="更多"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onToast("重命名 / 复制 / 导出实例");
-                        }}
-                      >
-                        <MoreHorizontal size={16} />
-                      </button>
-                    </div>
+                    <div className="row-sub">{entry.hasJar ? "本地实例，可启动" : "版本资料存在，客户端文件需要补齐"}</div>
                   </div>
-                );
-              })}
-              {list.length === 0 && <div className="empty">没有匹配的版本</div>}
+                  <span className="row-date">{dateOf(entry.modified)}</span>
+                  <div className="row-actions always">
+                    <button type="button" className="icon-btn" title="打开实例目录" onClick={(event) => { event.stopPropagation(); open(overview?.path ?? ""); }}>
+                      <FolderOpen size={15} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {!loading && filtered.length === 0 && <div className="empty">{installed.length ? "没有匹配的实例" : "还没有本地版本，请先到下载中心安装"}</div>}
+              {loading && <div className="empty">正在扫描本地版本</div>}
             </div>
           </div>
 
@@ -444,347 +326,94 @@ export function VersionsPage({ onToast, onLaunched, onBack }: VersionsPageProps)
             <div className="detail-head">
               <GrassBlock size={44} />
               <div>
-                <div className="detail-name">{current.id}</div>
-                <div className="detail-sub">
-                  {loaderLabel[current.loader]} · {current.channel}
-                </div>
+                <div className="detail-name">{selectedVersion}</div>
+                <div className="detail-sub">{current?.loader ?? "原版"} · 本地实例</div>
               </div>
             </div>
-
             <div className="detail-rows">
-              <div className="detail-row">
-                <span>实例目录</span>
-                <span>versions\{current.id}</span>
-              </div>
-              <div className="detail-row">
-                <span>实例大小</span>
-                <span>{size} GB</span>
-              </div>
-              <div className="detail-row">
-                <span>最近启动</span>
-                <span>2 天前</span>
-              </div>
-              <div className="detail-row">
-                <span>Java</span>
-                <span>21.0.5 64 位</span>
-              </div>
-              <div className="detail-row">
-                <span>内存</span>
-                <span>{resources.memory} MB</span>
-              </div>
+              <div className="detail-row"><span>实例目录</span><span>{overview?.path ?? "—"}</span></div>
+              <div className="detail-row"><span>实例大小</span><span>{overview ? formatBytes(overview.size) : "—"}</span></div>
+              <div className="detail-row"><span>最近修改</span><span>{overview ? dateOf(overview.modified) : "—"}</span></div>
+              <div className="detail-row"><span>客户端文件</span><span>{overview?.hasJar ? "已存在" : "缺失"}</span></div>
+              <div className="detail-row"><span>本地 Mod</span><span>{resources.mods.length} 个</span></div>
             </div>
-
             <div className="detail-nav">
               {TABS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`detail-nav-item${item.id === "overview" ? " on" : ""}`}
-                  onClick={() => goTab(item.id)}
-                >
+                <button key={item.id} type="button" className={`detail-nav-item${item.id === "overview" ? " on" : ""}`} onClick={() => goTab(item.id)}>
                   <span>{item.label}</span>
-                  {item.id === "mods" ? (
-                    <em>{supportsMods ? `${enabledMods}/${resources.mods.length}` : "原版"}</em>
-                  ) : (
-                    <ChevronRight size={13} />
-                  )}
+                  {item.id === "mods" ? <em>{resources.mods.filter((file) => file.enabled).length}/{resources.mods.length}</em> : <ChevronRight size={13} />}
                 </button>
               ))}
             </div>
-
-            {launching && (
-              <div className="detail-launch">
-                <div className="detail-launch-head">
-                  <span>{launchStatus}</span>
-                  <span>{Math.round(launchProgress)}%</span>
-                </div>
-                <div className="launch-track">
-                  <div className="fill" style={{ width: `${launchProgress}%` }} />
-                </div>
-              </div>
-            )}
-
             <div className="detail-actions">
-              <button
-                type="button"
-                className="btn primary"
-                style={{ height: 38 }}
-                disabled={launching}
-                onClick={handleLaunch}
-              >
+              <button type="button" className="btn primary" style={{ height: 38 }} disabled={!currentId || launching} onClick={launch}>
                 <Play size={14} />
-                {launching ? "启动中" : `启动 ${current.id}`}
+                {launching ? "正在启动" : `启动 ${selectedVersion}`}
               </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onToast(`打开 versions\\${current.id}`)}
-              >
+              <button type="button" className="btn" disabled={!overview} onClick={() => overview && open(overview.path)}>
                 <FolderOpen size={14} />
-                打开游戏目录
+                打开实例目录
+              </button>
+              <button type="button" className="btn danger" disabled={!currentId} onClick={removeInstance}>
+                <Trash2 size={14} />
+                删除实例
               </button>
             </div>
           </aside>
         </div>
       )}
 
-      {tab === "mods" && (
+      {isSubPage && (
         <div className="instance-view">
-          <div className="mods-bar">
-            <div className="search">
-              <Search size={15} />
-              <input
-                className="input"
-                placeholder="搜索名称或文件名"
-                value={modQuery}
-                onChange={(event) => setModQuery(event.target.value)}
-              />
-            </div>
-            <span className="mods-count">{visibleMods.length} 个 Mod</span>
-          </div>
-
-          {supportsMods ? (
+          {tab === "mods" && fileRows(resources.mods, "Mod")}
+          {tab === "resourcepacks" && fileRows(resources.resourcepacks, "资源包")}
+          {tab === "shaders" && fileRows(resources.shaders, "光影")}
+          {tab === "worlds" && (
             <div className="row-list">
-              {visibleMods.map((mod) => (
-                <div className="row mod-row" key={mod.id}>
-                  <span className="mod-mark">{mod.name.slice(0, 1).toUpperCase()}</span>
-
+              {resources.worlds.map((world) => (
+                <div className="row world-row" key={world.id}>
+                  <span className="mod-mark">{world.name.slice(0, 1).toUpperCase()}</span>
                   <div className="row-main">
-                    <div className="row-title">
-                      {mod.name}
-                      <span className="badge">{mod.tag}</span>
-                      {mod.update && <span className="badge warn">可更新</span>}
-                    </div>
-                    <div className="row-sub">
-                      v{mod.version} · {mod.size} · {mod.file}
-                    </div>
+                    <div className="row-title">{world.name}<span className="badge">{world.mode}</span></div>
+                    <div className="row-sub">最近修改 {dateOf(world.modified)}</div>
                   </div>
-
-                  <Toggle
-                    checked={mod.enabled}
-                    onChange={(value) => toggleMod(mod.id, value)}
-                    label={`启用 ${mod.name}`}
-                  />
-
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="移除"
-                    onClick={() => onToast(`移除 ${mod.name}`)}
-                  >
-                    <Trash2 size={15} />
-                  </button>
+                  <span className="row-meta">{formatBytes(world.size)}</span>
+                  <button type="button" className="btn outline" onClick={() => open(world.path)}><FolderOpen size={14} />打开</button>
                 </div>
               ))}
-              {visibleMods.length === 0 && (
-                <div className="empty">
-                  {resources.mods.length === 0 ? "该实例还没有 Mod" : "没有匹配的 Mod"}
-                </div>
-              )}
+              {resources.worlds.length === 0 && <div className="empty">游戏目录中还没有本地世界</div>}
             </div>
-          ) : (
-            <div className="empty">原版实例不加载 Mod，切换到 Fabric / Forge 版本后可管理</div>
           )}
-        </div>
-      )}
-
-      {tab === "resourcepacks" && (
-        <div className="instance-view">
-          <div className="mods-bar">
-            <div className="search">
-              <Search size={15} />
-              <input
-                className="input"
-                placeholder="搜索资源包"
-                value={packQuery}
-                onChange={(event) => setPackQuery(event.target.value)}
-              />
-            </div>
-            <span className="mods-count">
-              {enabledPacks} / {resources.packs.length} 启用
-            </span>
-          </div>
-
-          <div className="row-list">
-            {visiblePacks.map((pack) => (
-              <div className="row pack-row" key={pack.id}>
-                <span className="mod-mark">{pack.name.slice(0, 1).toUpperCase()}</span>
-
-                <div className="row-main">
-                  <div className="row-title">
-                    {pack.name}
-                    <span className="badge">{pack.format}</span>
-                  </div>
+          {tab === "logs" && (
+            <>
+              <div className="mods-bar">
+                <span className="mods-count">游戏日志 · 最多显示 1000 行</span>
+                <div className="head-actions">
+                  {["latest.log", "turf-launcher.log"].map((name) => (
+                    <button key={name} type="button" className={`btn ${logName === name ? "primary" : "outline"}`} onClick={() => changeLog(name)}>{name}</button>
+                  ))}
                 </div>
-
-                <span className="row-meta">{pack.size}</span>
-
-                <Toggle
-                  checked={pack.enabled}
-                  onChange={(value) => togglePack(pack.id, value)}
-                  label={`启用 ${pack.name}`}
-                />
-
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="移除"
-                  onClick={() => onToast(`移除 ${pack.name}`)}
-                >
-                  <Trash2 size={15} />
-                </button>
               </div>
-            ))}
-            {visiblePacks.length === 0 && (
-              <div className="empty">
-                {resources.packs.length === 0 ? "该实例还没有资源包" : "没有匹配的资源包"}
+              <div className="log-view" role="log">
+                {resources.logs.map((line, index) => (
+                  <span key={index} className={`log-line${line.includes("ERROR") ? " log-error" : line.includes("WARN") ? " log-warn" : ""}`}>{line}</span>
+                ))}
+                {resources.logs.length === 0 && <div className="empty">还没有可读取的日志</div>}
               </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {tab === "shaders" && (
-        <div className="instance-view">
-          <div className="mods-bar">
-            <span className="mods-count">
-              {enabledShaders} / {resources.shaders.length} 启用
-            </span>
-          </div>
-
-          <div className="row-list">
-            {resources.shaders.map((shader) => (
-              <div className="row pack-row" key={shader.id}>
-                <span className="mod-mark">{shader.name.slice(0, 1).toUpperCase()}</span>
-
-                <div className="row-main">
-                  <div className="row-title">
-                    {shader.name}
-                    <span className="badge">v{shader.version}</span>
-                  </div>
-                </div>
-
-                <span className="row-meta">{shader.size}</span>
-
-                <Toggle
-                  checked={shader.enabled}
-                  onChange={(value) => toggleShader(shader.id, value)}
-                  label={`启用 ${shader.name}`}
-                />
-
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="移除"
-                  onClick={() => onToast(`移除 ${shader.name}`)}
-                >
-                  <Trash2 size={15} />
-                </button>
+            </>
+          )}
+          {tab === "settings" && (
+            <section className="card setting-card">
+              <h3>实例目录</h3>
+              <div className="detail-row"><span>版本</span><span>{selectedVersion}</span></div>
+              <div className="detail-row"><span>路径</span><span>{overview?.path ?? "—"}</span></div>
+              <p className="setting-note">全局内存、Java 和离线用户名在「设置」中统一配置；资源启用状态直接写入文件扩展名。</p>
+              <div className="detail-actions">
+                <button type="button" className="btn outline" disabled={!overview} onClick={() => overview && open(overview.path)}><FolderOpen size={14} />打开目录</button>
+                <button type="button" className="btn danger" disabled={!currentId} onClick={removeInstance}><Trash2 size={14} />删除实例</button>
               </div>
-            ))}
-            {resources.shaders.length === 0 && <div className="empty">该实例还没有光影</div>}
-          </div>
-        </div>
-      )}
-
-      {tab === "worlds" && (
-        <div className="instance-view">
-          <div className="row-list">
-            {resources.worlds.map((world) => (
-              <div className="row world-row" key={world.id}>
-                <span className="mod-mark">{world.name.slice(0, 1).toUpperCase()}</span>
-
-                <div className="row-main">
-                  <div className="row-title">
-                    {world.name}
-                    <span className="badge">{world.mode}</span>
-                    <span className="badge">{world.version}</span>
-                  </div>
-                  <div className="row-sub">{world.lastPlayed}</div>
-                </div>
-
-                <span className="row-meta">{world.size}</span>
-
-                <button
-                  type="button"
-                  className="btn outline"
-                  onClick={() => onToast(`打开 saves\\${world.name}`)}
-                >
-                  <FolderOpen size={14} />
-                  打开
-                </button>
-              </div>
-            ))}
-            {resources.worlds.length === 0 && <div className="empty">该实例还没有世界</div>}
-          </div>
-        </div>
-      )}
-
-      {tab === "logs" && (
-        <div className="instance-view">
-          <div className="log-view" role="log">
-            {logLines.map((line, index) => (
-              <span
-                key={index}
-                className={`log-line${line.includes("ERROR") ? " log-error" : line.includes("WARN") ? " log-warn" : ""}`}
-              >
-                {line}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {tab === "settings" && (
-        <div className="instance-view">
-          <section className="card setting-card">
-            <h3>启动设置</h3>
-
-            <div className="setting-row">
-              <div className="setting-label">
-                <strong>默认内存</strong>
-              </div>
-              <div className="setting-control">
-                <input
-                  type="range"
-                  min={1024}
-                  max={16384}
-                  step={512}
-                  value={resources.memory}
-                  style={rangeStyle(resources.memory, 1024, 16384)}
-                  onChange={(event) => patchResources({ memory: Number(event.target.value) })}
-                />
-                <span className="range-value">{resources.memory} MB</span>
-              </div>
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-label">
-                <strong>JVM 参数</strong>
-              </div>
-              <div className="setting-control">
-                <input
-                  className="input"
-                  value={resources.jvmArgs}
-                  onChange={(event) => patchResources({ jvmArgs: event.target.value })}
-                />
-              </div>
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-label">
-                <strong>启动前命令</strong>
-              </div>
-              <div className="setting-control">
-                <input
-                  className="input"
-                  placeholder="留空表示不执行"
-                  value={resources.preLaunch}
-                  onChange={(event) => patchResources({ preLaunch: event.target.value })}
-                />
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
         </div>
       )}
     </div>

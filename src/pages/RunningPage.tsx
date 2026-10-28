@@ -4,6 +4,7 @@ import { FileText, RefreshCw, Square } from "lucide-react";
 import { BackLink } from "../components/BackLink";
 import { GrassBlock } from "../components/GrassBlock";
 import { loaderLabel, type RunningGame } from "../data";
+import { downloadApi, formatBytes, isDesktop } from "../lib/download";
 
 interface RunningPageProps {
   games: RunningGame[];
@@ -26,12 +27,32 @@ function formatElapsed(ms: number) {
 
 export function RunningPage({ games, onToast, onStop, onOpenLogs, onBack }: RunningPageProps) {
   const [now, setNow] = useState(() => Date.now());
+  const [memory, setMemory] = useState<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!isDesktop() || games.length === 0) return;
+    let alive = true;
+    const read = () => {
+      downloadApi
+        .gameMemory()
+        .then((value) => {
+          if (alive) setMemory(value);
+        })
+        .catch(() => undefined);
+    };
+    read();
+    const timer = window.setInterval(read, 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [games.length]);
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -94,12 +115,12 @@ export function RunningPage({ games, onToast, onStop, onOpenLogs, onBack }: Runn
                   <span className="badge accent">{loaderLabel[game.loader]}</span>
                   <span className="badge accent">运行中</span>
                 </div>
-                <div className="row-sub">PID {game.pid}</div>
+                <div className="row-sub">PID {game.pid} · 启动于 {new Date(game.startedAt).toLocaleTimeString("zh-CN", { hour12: false })}</div>
               </div>
 
               <span className="running-meta">{formatElapsed(now - game.startedAt)}</span>
-              <span className="running-meta">{game.memory}</span>
-              <span className="running-meta">CPU {game.cpu}</span>
+              <span className="running-meta">{memory ? formatBytes(memory) : "—"}</span>
+              <span className="running-meta">PID {game.pid}</span>
 
               <div className="running-actions">
                 <button type="button" className="btn outline" onClick={() => onOpenLogs(game)}>

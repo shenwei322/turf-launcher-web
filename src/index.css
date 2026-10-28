@@ -204,6 +204,7 @@ p {
   color: var(--muted);
   font-size: 13px;
   white-space: nowrap;
+  overflow: hidden;
   transition: background 0.16s ease, color 0.16s ease;
 }
 
@@ -223,6 +224,8 @@ p {
 }
 
 .nav-label {
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
 
@@ -265,6 +268,8 @@ p {
 .account-meta {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .account-meta strong {
