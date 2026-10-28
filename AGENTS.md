@@ -37,13 +37,13 @@ Turf Launcher — Minecraft 启动器的桌面界面原型。白色主题、无�
 | 图标 | lucide-react 1.61 | `src/components/` |
 | 桌面壳 | Tauri 2.12（Rust，edition 2021） | `src-tauri/` |
 | 样式 | 手写 CSS（CSS 变量 + 类名） | `src/index.css`、`src/styles/pages.css` |
-| 下载与启动 | Rust（reqwest / tokio / std::process） | `src-tauri/src/download.rs`、`launch.rs`、`java.rs` |
-| 数据 | 大部分为假数据 | `src/data.ts` |
+| 下载与启动 | Rust（reqwest / tokio / std::process） | `src-tauri/src/download.rs`、`launch.rs`、`java.rs`、`loader.rs`、`account.rs`、`instance.rs` |
+| 数据 | 少量原型文案 | `src/data.ts` |
 
-- 没有业务后端、HTTP API、数据库、插件系统、i18n 框架、React Router、状态库、UI 组件库、测试框架、CI。
+- 没有业务后端、HTTP API、数据库、插件系统、i18n 框架、React Router、状态库、UI 组件库、CI。
 - 包管理器是 **npm**（`package-lock.json`）；不要用 pnpm / yarn，不要加 workspace。
-- 仓库**当前没有初始化 git**；首次 `git init` 后提交规则立即生效。
-- 下载、SHA1 校验、Java 扫描与启动已接入真实实现（见 `docs/decisions/ADR-002-下载与启动真实实现.md`）；正版登录尚未接入，运行页指标与实例内数据仍是 `src/data.ts` 的假数据。
+- 仓库已初始化 git（`main`），提交规则生效。
+- 下载、SHA1 校验、Java 扫描、启动、加载器安装、账户与实例扫描已接入真实实现（见 `docs/decisions/ADR-002-下载与启动真实实现.md`）；`src/data.ts` 只剩首页启动步骤文案与部分设置项是原型值。
 
 ---
 
@@ -174,7 +174,7 @@ hash 路由，无 React Router。新增页面同步五处：
 
 ### 5.6 数据边界
 
-`src/data.ts` 是假数据。下载、校验、Java 扫描与启动已是真实实现（见 ADR-002），其余能力不得在 UI、README、注释里声称已支持；已实现的部分也不要再写成"尚未接入"。新增数据只加类型与常量，不写副作用。
+`src/data.ts` 只保留原型文案。下载、校验、Java 扫描、启动、加载器安装、账户与实例扫描已是真实实现（见 ADR-002），未实现的能力不得在 UI、README、注释里声称已支持；已实现的部分也不要再写成"尚未接入"。新增数据只加类型与常量，不写副作用。
 
 ---
 
@@ -192,7 +192,7 @@ hash 路由，无 React Router。新增页面同步五处：
 - **capability 白名单**：`windows` 为 `main` 与 `download-queue`；权限为 `core:default`、`core:window:allow-start-dragging` / `minimize` / `toggle-maximize` / `close` / `is-maximized`、`dialog:allow-open`。新增 API 未授权时表现为运行时报 "not allowed"，不是代码写错。
 - **Tauri dev 不自动起前端**：`tauri.conf.json` 的 `beforeDevCommand` 为空，`npm run tauri -- dev` 不会启动 Vite；需先在另一个终端 `npm run dev`，否则窗口等不到 `devUrl`。`devUrl` 固定 `http://localhost:5173`，被占用时 Vite 自动换端口同样白屏；先释放端口或固定 `server.port`。
 - **DWM 圆角**：仅 Windows 11 生效，Win10 无效果属预期，不加降级分支。
-- **无测试 / 无 CI**：`package.json` 没有 test 脚本，不要写 `npm test` 或声称跑过测试；验证就是 lint、build、真实窗口检查。
+- **无 CI**：`package.json` 没有 test 脚本，不要写 `npm test`；验证是 lint、build、`cargo test --lib` 与真实窗口检查。需要网络与真实游戏目录的 Rust 测试标记为 `#[ignore]`，用 `cargo test --lib <name> -- --ignored` 手动跑。
 - **中文注释显示**：`pages.css` 等文件是 UTF-8 无 BOM；部分终端按 ANSI 显示为乱码，不要据此转码或改文件编码。
 
 ---

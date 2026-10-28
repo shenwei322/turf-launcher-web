@@ -41,9 +41,9 @@ npm run tauri -- build   # 桌面安装包
 | --- | --- |
 | `#home` | 启动游戏：本地已安装版本列表 + 真实启动（Java 自动匹配） |
 | `#running` | 运行游戏：真实进程 PID、运行时长、日志入口与结束进程 |
-| `#download` | 下载中心：左侧分类（原版游戏 / Mod / 整合包 / 数据包 / 资源包 / 光影包）、最新版本卡片、正式版 / 预览版 / 远古版 / 愚人节版折叠列表、并发队列、暂停 / 继续 / 取消、独立下载窗口；点版本进入详情页可改版本号重新下载，加载器条目当前标注「暂不支持」；资源类走 Modrinth |
-| `#versions` | 实例管理：版本列表；子页 `#versions/<tab>` = 概览 / Mod / 资源包 / 光影 / 世界 / 日志 / 设置 |
-| `#account` | 账户管理：正版 / 离线账户、切换、添加、皮肤 |
+| `#download` | 下载中心：左侧分类（原版游戏 / Mod / 整合包 / 数据包 / 资源包 / 光影包）、最新版本卡片、正式版 / 预览版 / 远古版 / 愚人节版折叠列表、并发队列、暂停 / 继续 / 取消、独立下载窗口；点版本进入详情页可改版本号重新下载，并可安装 Fabric / Quilt 加载器；资源类走 Modrinth |
+| `#versions` | 实例管理：真实扫描本地版本、实例大小与修改时间；子页 `#versions/<tab>` = 概览 / Mod / 资源包 / 光影 / 世界 / 日志 / 设置，读取真实文件与日志 |
+| `#account` | 账户管理：离线账户与微软账户（设备码授权）、切换、删除、真实 UUID |
 | `#settings` | 设置：子页 `#settings/<section>` = 游戏与 Java / 下载与网络 / 启动器 / 日志与诊断 / 关于 |
 
 ## 动效
@@ -67,19 +67,26 @@ npm run tauri -- build   # 桌面安装包
 - `download-queue` 独立窗口与页面共用同一队列，进度通过 `download://progress` 事件同步。
 - 资源类（Mod / 资源包 / 光影 / 整合包）使用 Modrinth 公开 API，落盘到对应子目录。
 
-限制：不支持 `inheritsFrom` 版本（Forge / Fabric 补丁版本）；整合包只下载 `.mrpack`；进程退出后队列不保留；离线不可用。
+限制：整合包只下载 `.mrpack`；进程退出后队列不保留；离线不可用。
+
+## 加载器
+
+- Fabric / Quilt：读取 Fabric 与 Quilt Meta 的 profile JSON，写入 `versions/<id>/<id>.json` 并下载全部依赖库，`inheritsFrom` 指向已安装的原版。
+- 前置条件：目标原版版本必须已安装，否则提示先安装原版。
+- Forge / NeoForge：需要运行官方安装器，当前不做自动安装。
 
 ## 启动
 
 - 版本来源：扫描游戏目录 `versions/*/*.json`，与下载中心共用同一目录设置。
 - Java：按 `JAVA_HOME`、`PATH`、常见 JDK 安装目录、官方启动器 `runtime` 顺序扫描，读取 `javaVersion.majorVersion` 选满足要求的最低版本；也可在设置中手动指定。
 - 启动参数按版本 JSON 的 `arguments.jvm` / `arguments.game` 拼装（旧版走 `minecraftArguments`），替换账户、资源、classpath、natives 占位符；Windows 下用 `javaw.exe`。
-- 账户使用离线用户名（设置可改），`uuid` 由用户名派生；正版登录未接入。
+- `inheritsFrom` 会递归合并父版本：库按 `name` 去重覆盖，`arguments` 追加，其余字段子版本优先；classpath 使用父版本的客户端 jar。
+- 账户来自本机账户配置：离线账户 UUID 由用户名按 Java OfflinePlayer 规则派生；微软账户走设备码授权，令牌到期前 5 分钟自动刷新。
 - 游戏输出写入 `<游戏目录>/logs/turf-launcher.log`，Minecraft 自身日志仍在 `logs/latest.log`。
-- 首页与实例页的启动按钮调用同一命令；运行页展示真实 PID 与启动时间，结束进程会终止该 Java 进程。
+- 首页与实例页的启动按钮调用同一命令；运行页展示真实 PID、运行时长与工作集内存，结束进程会终止该 Java 进程。
 
-限制：不合并 `inheritsFrom`，因此 Forge / Fabric 实例需要下载对应独立版本才能启动；不做登录校验，进服会被服务端拒绝。
+限制：不做登录校验，进服会被服务端拒绝；微软登录使用公开客户端 ID，尚未用真实账户端到端验证。
 
 ## 说明
 
-`src/data.ts` 仍是假数据：运行页的内存 / CPU、实例列表的 Mod 与日志、账户、设置项多为原型值；正版登录与多人服务器认证尚未实现。
+`src/data.ts` 仍保留少量原型数据：首页启动步骤文案与部分设置项。账户、实例资源、世界、日志与运行内存均来自 Rust 后端。
