@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{
+    account::{self, AccountInfo, AccountList, AccountStore, DeviceCode},
     download::{self, InstalledVersion, ManifestView, TaskProgress},
+    instance::{self, InstanceOverview, InstanceResources},
     java::{self, JavaInfo},
     launch::{self, GameStatus},
+    loader::LoaderVersion,
     mirror::Mirror,
     settings::{self, Settings},
     system, AppState,
@@ -154,13 +157,27 @@ pub async fn detect_java(state: State<'_, AppState>) -> Result<Vec<JavaInfo>, St
 }
 
 #[tauri::command]
-pub fn start_game(
+pub async fn start_game(
     app: AppHandle,
     state: State<'_, AppState>,
     version_id: String,
 ) -> Result<GameStatus, String> {
     let settings = settings_of(&state);
-    let status = launch::launch(&state.game, &settings, &version_id)?;
+    let http = state.http.clone();
+    let accounts = state.accounts.clone();
+    let account = tauri::async_runtime::spawn_blocking(move || {
+        let mut store = accounts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        tauri::async_runtime::block_on(account::ensure_active(&http, &mut store)).map(|account| {
+            *accounts.lock().unwrap_or_else(|error| error.into_inner()) = store;
+            account
+        })
+    })
+    .await
+    .map_err(|error| format!("准备账户失败：{error}"))??;
+    let status = launch::launch(&state.game, &settings, &account, &version_id)?;
     let _ = app.emit("game://status", &status);
     Ok(status)
 }
@@ -199,4 +216,151 @@ pub fn open_download_window(app: AppHandle) -> Result<(), String> {
     .build()
     .map(|_| ())
     .map_err(|error| format!("打开下载窗口失败：{error}"))
+}
+
+fn accounts_of(state: &State<'_, AppState>) -> AccountStore {
+    state
+        .accounts
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+#[tauri::command]
+pub fn list_accounts(state: State<'_, AppState>) -> AccountList {
+    let store = accounts_of(&state);
+    AccountList {
+        accounts: account::infos(&store),
+        active_id: store.active_id,
+    }
+}
+
+#[tauri::command]
+pub fn add_offline_account(
+    state: State<'_, AppState>,
+    username: String,
+) -> Result<AccountInfo, String> {
+    let mut store = accounts_of(&state);
+    let info = account::add_offline(&mut store, &username)?;
+    *state
+        .accounts
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = store;
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn select_account(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut store = accounts_of(&state);
+    account::select(&mut store, &id)?;
+    *state
+        .accounts
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = store;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_account(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut store = accounts_of(&state);
+    account::remove(&mut store, &id)?;
+    *state
+        .accounts
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = store;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn start_microsoft_login(state: State<'_, AppState>) -> Result<DeviceCode, String> {
+    account::start_device(&state.http).await
+}
+
+#[tauri::command]
+pub async fn finish_microsoft_login(
+    state: State<'_, AppState>,
+    device: DeviceCode,
+) -> Result<AccountInfo, String> {
+    let mut store = accounts_of(&state);
+    let info = account::add_device_account(&mut store, &state.http, &device).await?;
+    *state
+        .accounts
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = store;
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn instance_overview(
+    state: State<'_, AppState>,
+    version_id: String,
+) -> Result<InstanceOverview, String> {
+    instance::overview(&PathBuf::from(settings_of(&state).game_dir), &version_id)
+}
+
+#[tauri::command]
+pub fn instance_resources(state: State<'_, AppState>, version_id: String) -> InstanceResources {
+    instance::resources(&PathBuf::from(settings_of(&state).game_dir), &version_id)
+}
+
+#[tauri::command]
+pub fn set_resource_enabled(path: String, enabled: bool) -> Result<String, String> {
+    instance::set_enabled(&path, enabled)
+}
+
+#[tauri::command]
+pub fn delete_resource(path: String) -> Result<(), String> {
+    instance::delete_file(&path)
+}
+
+#[tauri::command]
+pub fn delete_instance(state: State<'_, AppState>, version_id: String) -> Result<(), String> {
+    instance::delete_instance(&PathBuf::from(settings_of(&state).game_dir), &version_id)
+}
+
+#[tauri::command]
+pub fn open_path(path: String) -> Result<(), String> {
+    system::open_dir(&PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<Vec<String>, String> {
+    instance::read_log(&PathBuf::from(settings_of(&state).game_dir), &name)
+}
+
+#[tauri::command]
+pub fn game_memory(state: State<'_, AppState>) -> Option<u64> {
+    launch::status(&state.game).and_then(|status| instance::process_memory(status.pid))
+}
+
+#[tauri::command]
+pub async fn list_loader_versions(
+    app: AppHandle,
+    loader: String,
+) -> Result<Vec<LoaderVersion>, String> {
+    let state = app.state::<AppState>();
+    let http = state.http.clone();
+    drop(state);
+    crate::loader::list_loaders(&http, &loader).await
+}
+
+#[tauri::command]
+pub async fn install_loader(
+    state: State<'_, AppState>,
+    loader: String,
+    game_version: String,
+    loader_version: String,
+) -> Result<String, String> {
+    let settings = settings_of(&state);
+    let http = state.http.clone();
+    let mirror = Mirror::from_settings(&settings);
+    crate::loader::install(
+        &http,
+        &mirror,
+        &settings,
+        &loader,
+        &game_version,
+        &loader_version,
+    )
+    .await
 }

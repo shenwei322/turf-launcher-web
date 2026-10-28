@@ -152,6 +152,13 @@ impl TaskHandle {
         )
     }
 
+    pub fn set_phase_without_app(&self, phase: &str, message: &str) {
+        if let Ok(mut state) = self.phase.lock() {
+            state.0 = phase.to_owned();
+            state.1 = message.to_owned();
+        }
+    }
+
     pub fn set_totals(&self, bytes: u64, files: u32) {
         self.total_bytes.store(bytes, Ordering::Relaxed);
         self.total_files.store(files, Ordering::Relaxed);
@@ -532,6 +539,133 @@ pub async fn build_plan(
         natives,
         legacy,
     })
+}
+
+pub struct LibraryJob {
+    pub path: String,
+    pub url: String,
+    pub size: u64,
+    pub sha1: String,
+}
+
+pub fn libraries_of(version_json: &Path) -> Result<Vec<LibraryJob>, String> {
+    let text = std::fs::read_to_string(version_json)
+        .map_err(|error| format!("读取版本 JSON 失败：{error}"))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("版本 JSON 解析失败：{error}"))?;
+    let Some(libraries) = json.get("libraries").and_then(|value| value.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut jobs = Vec::new();
+    for library in libraries {
+        if !rules_allow(library.get("rules")) {
+            continue;
+        }
+        let path = library
+            .pointer("/downloads/artifact/path")
+            .and_then(|value| value.as_str())
+            .map(|value| value.to_owned());
+        let artifact = library.pointer("/downloads/artifact");
+
+        if let (Some(path), Some(artifact)) = (path, artifact) {
+            let url = artifact
+                .get("url")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if url.is_empty() {
+                continue;
+            }
+            jobs.push(LibraryJob {
+                path,
+                url: url.to_owned(),
+                size: artifact
+                    .get("size")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0),
+                sha1: artifact
+                    .get("sha1")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
+            continue;
+        }
+
+        let Some(name) = library.get("name").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let base = library
+            .get("url")
+            .and_then(|value| value.as_str())
+            .unwrap_or("https://libraries.minecraft.net/");
+        let base = base.trim_end_matches('/');
+        jobs.push(LibraryJob {
+            path: maven_path(name),
+            url: format!("{base}/{}", maven_path(name)),
+            size: library
+                .get("size")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0),
+            sha1: library
+                .get("sha1")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        });
+    }
+    Ok(jobs)
+}
+
+pub async fn download_libraries(
+    http: &reqwest::Client,
+    mirror: &Mirror,
+    settings: &Settings,
+    task: &Arc<TaskHandle>,
+    jobs: Vec<LibraryJob>,
+) -> Result<(), String> {
+    let libraries_dir = PathBuf::from(&settings.game_dir).join("libraries");
+    let total: u64 = jobs.iter().map(|job| job.size).sum();
+    task.set_totals(total, jobs.len() as u32);
+    let concurrency = settings.connections.max(1) as usize;
+    let verify = settings.verify_files;
+
+    let results = stream::iter(jobs.into_iter().map(|job| {
+        let http = http.clone();
+        let mirror = mirror.clone();
+        let task = task.clone();
+        let dest = libraries_dir.join(&job.path);
+        async move {
+            let entry = Job {
+                source: Source::Url(job.url),
+                dest,
+                size: job.size,
+                sha1: job.sha1,
+            };
+            download_job(&http, &mirror, &task, &entry, verify).await
+        }
+    }))
+    .buffer_unordered(concurrency)
+    .collect::<Vec<Result<(), JobError>>>()
+    .await;
+
+    let failures: Vec<String> = results
+        .into_iter()
+        .filter_map(|result| match result {
+            Ok(()) => None,
+            Err(JobError::Failed(message)) => Some(message),
+            Err(JobError::Aborted) => None,
+        })
+        .collect();
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} 个依赖下载失败：{}",
+            failures.len(),
+            failures.first().cloned().unwrap_or_default()
+        ))
+    }
 }
 
 async fn run_install(

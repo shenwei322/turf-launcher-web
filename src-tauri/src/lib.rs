@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod commands;
 mod download;
+mod instance;
 mod java;
 mod launch;
+mod loader;
 mod mirror;
 mod settings;
 mod system;
@@ -21,6 +24,7 @@ pub struct AppState {
     pub settings: Arc<Mutex<settings::Settings>>,
     pub tasks: Arc<Mutex<HashMap<String, Arc<download::TaskHandle>>>>,
     pub cache: Arc<Mutex<Option<download::ManifestCache>>>,
+    pub accounts: Arc<Mutex<account::AccountStore>>,
     pub game: launch::GameState,
 }
 
@@ -38,6 +42,7 @@ impl AppState {
             settings: Arc::new(Mutex::new(settings::load())),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             cache: Arc::new(Mutex::new(None)),
+            accounts: Arc::new(Mutex::new(account::load())),
             game: Arc::new(Mutex::new(None)),
         }
     }
@@ -103,6 +108,22 @@ pub fn run() {
             commands::stop_game,
             commands::game_status,
             commands::open_download_window,
+            commands::list_accounts,
+            commands::add_offline_account,
+            commands::select_account,
+            commands::remove_account,
+            commands::start_microsoft_login,
+            commands::finish_microsoft_login,
+            commands::instance_overview,
+            commands::instance_resources,
+            commands::set_resource_enabled,
+            commands::delete_resource,
+            commands::delete_instance,
+            commands::open_path,
+            commands::read_instance_log,
+            commands::game_memory,
+            commands::list_loader_versions,
+            commands::install_loader,
         ])
         .setup(|app| {
             #[cfg(target_os = "windows")]
