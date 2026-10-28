@@ -41,8 +41,8 @@ npm run tauri -- build   # 桌面安装包
 | --- | --- |
 | `#home` | 启动游戏：本地已安装版本列表 + 真实启动（Java 自动匹配） |
 | `#running` | 运行游戏：真实进程 PID、运行时长、日志入口与结束进程 |
-| `#download` | 下载中心：左侧分类（原版游戏 / Mod / 整合包 / 数据包 / 资源包 / 光影包）、最新版本卡片、正式版 / 预览版 / 远古版 / 愚人节版折叠列表、并发队列、暂停 / 继续 / 取消、独立下载窗口；点版本进入详情页可改版本号重新下载，并可安装 Fabric / Quilt 加载器；资源类走 Modrinth |
-| `#versions` | 实例管理：真实扫描本地版本、实例大小与修改时间；子页 `#versions/<tab>` = 概览 / Mod / 资源包 / 光影 / 世界 / 日志 / 设置，读取真实文件与日志 |
+| `#download` | 下载中心：左侧分类（原版游戏 / Mod / 整合包 / 数据包 / 资源包 / 光影包）、最新版本卡片、正式版 / 预览版 / 远古版 / 愚人节版折叠列表、并发队列、暂停 / 继续 / 取消、独立下载窗口；版本列表整行点击进入详情页，可自定义实例名、选择 Fabric / Quilt 加载器并重复创建同版本的多个实例；资源类走 Modrinth |
+| `#versions` | 实例管理：真实扫描本地版本、游戏目录、实例大小与修改时间；子页 `#versions/<tab>` = 概览 / Mod / 资源包 / 光影 / 世界 / 日志 / 设置，读取真实文件与日志 |
 | `#account` | 账户管理：离线账户与微软账户（设备码授权）、切换、删除、真实 UUID |
 | `#settings` | 设置：子页 `#settings/<section>` = 游戏与 Java / 下载与网络 / 启动器 / 日志与诊断 / 关于 |
 
@@ -73,11 +73,13 @@ npm run tauri -- build   # 桌面安装包
 
 - Fabric / Quilt：读取 Fabric 与 Quilt Meta 的 profile JSON，写入 `versions/<id>/<id>.json` 并下载全部依赖库，`inheritsFrom` 指向已安装的原版。
 - 前置条件：目标原版版本必须已安装，否则提示先安装原版。
+- 实例名：安装时写入详情页填写的实例名（默认取版本号，重名自动加 `-2`、`-3`），同一原版版本可创建多个不同实例。
+- 加载器识别：按 `mainClass` 与 `libraries` 的包名判断，实例名可自由命名而不影响识别。
 - Forge / NeoForge：需要运行官方安装器，当前不做自动安装。
 
 ## 启动
 
-- 版本来源：扫描游戏目录 `versions/*/*.json`，与下载中心共用同一目录设置。
+- 版本来源：扫描游戏目录 `versions/*/*.json`，与下载中心共用同一目录设置；游戏目录在实例页概览中显示。
 - Java：按 `JAVA_HOME`、`PATH`、常见 JDK 安装目录、官方启动器 `runtime` 顺序扫描，读取 `javaVersion.majorVersion` 选满足要求的最低版本；也可在设置中手动指定。
 - 启动参数按版本 JSON 的 `arguments.jvm` / `arguments.game` 拼装（旧版走 `minecraftArguments`），替换账户、资源、classpath、natives 占位符；Windows 下用 `javaw.exe`。
 - `inheritsFrom` 会递归合并父版本：库按 `name` 去重覆盖，`arguments` 追加，其余字段子版本优先；classpath 使用父版本的客户端 jar。
