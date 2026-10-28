@@ -74,6 +74,7 @@ pub async fn install(
     loader: &str,
     game_version: &str,
     loader_version: &str,
+    instance_name: Option<&str>,
 ) -> Result<String, String> {
     let url = format!(
         "{}/{game_version}/{loader_version}/profile/json",
@@ -107,7 +108,10 @@ pub async fn install(
         ));
     }
 
-    let version_id = profile.id.clone();
+    let version_id = match instance_name {
+        Some(name) => download::sanitize_instance(name)?,
+        None => profile.id.clone(),
+    };
     let dir = game_dir.join("versions").join(&version_id);
     fs::create_dir_all(&dir).map_err(|error| format!("创建实例目录失败：{error}"))?;
 
@@ -177,7 +181,7 @@ mod tests {
             .expect("runtime");
         let id = runtime
             .block_on(install(
-                &http, &mirror, &settings, "fabric", "1.20.1", "0.16.9",
+                &http, &mirror, &settings, "fabric", "1.20.1", "0.16.9", None,
             ))
             .expect("install");
         assert_eq!(id, "fabric-loader-0.16.9-1.20.1");

@@ -32,6 +32,7 @@ const CACHE_TTL: Duration = Duration::from_secs(600);
 pub struct TaskProgress {
     pub task_id: String,
     pub version_id: String,
+    pub instance_id: String,
     pub phase: String,
     pub done_bytes: u64,
     pub total_bytes: u64,
@@ -109,6 +110,7 @@ pub struct LegacyAssets {
 pub struct TaskHandle {
     pub task_id: String,
     pub version_id: String,
+    pub instance_id: String,
     flag: AtomicU8,
     done_bytes: AtomicU64,
     total_bytes: AtomicU64,
@@ -120,9 +122,14 @@ pub struct TaskHandle {
 
 impl TaskHandle {
     pub fn new(version_id: &str) -> Self {
+        Self::named(version_id, version_id)
+    }
+
+    pub fn named(version_id: &str, instance_id: &str) -> Self {
         Self {
-            task_id: version_id.to_owned(),
+            task_id: instance_id.to_owned(),
             version_id: version_id.to_owned(),
+            instance_id: instance_id.to_owned(),
             flag: AtomicU8::new(RUN),
             done_bytes: AtomicU64::new(0),
             total_bytes: AtomicU64::new(0),
@@ -169,6 +176,7 @@ impl TaskHandle {
         TaskProgress {
             task_id: self.task_id.clone(),
             version_id: self.version_id.clone(),
+            instance_id: self.instance_id.clone(),
             phase,
             done_bytes: self.done_bytes.load(Ordering::Relaxed),
             total_bytes: self.total_bytes.load(Ordering::Relaxed),
@@ -205,21 +213,56 @@ impl TaskHandle {
     }
 }
 
+pub fn sanitize_instance(value: &str) -> Result<String, String> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("实例名不能为空".to_owned());
+    }
+    if name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.contains('*')
+        || name.contains('?')
+        || name.contains('"')
+        || name.contains('<')
+        || name.contains('>')
+        || name.contains('|')
+    {
+        return Err("实例名不能包含路径符号或 : * ? \" < > |".to_owned());
+    }
+    if name.len() > 64 {
+        return Err("实例名不能超过 64 个字符".to_owned());
+    }
+    Ok(name.to_owned())
+}
+
 pub fn start(app: &AppHandle, state: &AppState, version_id: &str) -> Result<(), String> {
+    start_named(app, state, version_id, version_id)
+}
+
+pub fn start_named(
+    app: &AppHandle,
+    state: &AppState,
+    version_id: &str,
+    instance_id: &str,
+) -> Result<(), String> {
     let version_id = version_id.trim();
     if version_id.is_empty() {
         return Err("版本号为空".to_owned());
     }
+    let instance_id = sanitize_instance(instance_id)?;
 
     let mut tasks = state.tasks.lock().unwrap_or_else(|e| e.into_inner());
     if tasks
-        .get(version_id)
+        .get(&instance_id)
         .is_some_and(|task| !task.is_terminal())
     {
-        return Err("该版本正在下载中".to_owned());
+        return Err(format!("实例 {instance_id} 正在下载中"));
     }
-    let task = Arc::new(TaskHandle::new(version_id));
-    tasks.insert(version_id.to_owned(), task.clone());
+    let task = Arc::new(TaskHandle::named(version_id, &instance_id));
+    tasks.insert(instance_id, task.clone());
     drop(tasks);
 
     let settings = state
@@ -396,12 +439,14 @@ pub struct Plan {
     pub legacy: Option<LegacyAssets>,
 }
 
-pub async fn build_plan(
+pub async fn build_plan_named(
     http: &reqwest::Client,
     mirror: &Mirror,
     game_dir: &Path,
     version_id: &str,
+    instance_id: &str,
 ) -> Result<Plan, String> {
+    let instance_id = sanitize_instance(instance_id)?;
     let cache = fetch_manifest(http, mirror).await?;
     let entry = cache
         .entries
@@ -423,17 +468,17 @@ pub async fn build_plan(
         .map_err(|error| format!("版本 JSON 解析失败：{error}"))?;
 
     if let Some(parent) = json.get("inheritsFrom").and_then(|value| value.as_str()) {
-        return Err(format!("该版本继承自 {parent}，当前仅支持独立版本"));
+        return Err(format!("该版本继承自 {parent}，请改用加载器安装"));
     }
 
-    let version_dir = game_dir.join("versions").join(&version_id);
+    let version_dir = game_dir.join("versions").join(&instance_id);
     let libraries_dir = game_dir.join("libraries");
     let assets_dir = game_dir.join("assets");
     fs::create_dir_all(&version_dir)
         .await
         .map_err(|error| format!("创建版本目录失败：{error}"))?;
     fs::write(
-        version_dir.join(format!("{version_id}.json")),
+        version_dir.join(format!("{instance_id}.json")),
         &version_json,
     )
     .await
@@ -448,7 +493,7 @@ pub async fn build_plan(
                 id: version_id.to_owned(),
                 official: string_at(client, "url"),
             },
-            dest: version_dir.join(format!("{version_id}.jar")),
+            dest: version_dir.join(format!("{instance_id}.jar")),
             size: client
                 .get("size")
                 .and_then(|value| value.as_u64())
@@ -678,7 +723,14 @@ async fn run_install(
     let game_dir = PathBuf::from(&settings.game_dir);
 
     task.set_phase(&app, "prepare", "正在获取版本文件列表");
-    let plan = build_plan(&http, &mirror, &game_dir, &task.version_id).await?;
+    let plan = build_plan_named(
+        &http,
+        &mirror,
+        &game_dir,
+        &task.version_id,
+        &task.instance_id,
+    )
+    .await?;
     let Plan {
         version_dir,
         assets_dir,
@@ -1322,21 +1374,71 @@ pub fn installed_versions(game_dir: &Path) -> Vec<InstalledVersion> {
 }
 
 fn loader_of(id: &str, json: &serde_json::Value) -> String {
+    // 实例名可自定义，不能靠目录名判断加载器；优先看 mainClass 与 libraries 的包名。
     let haystack = format!(
-        "{} {}",
+        "{} {} {}",
         id,
         json.get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default(),
+        json.get("mainClass")
             .and_then(|value| value.as_str())
             .unwrap_or_default()
     )
     .to_lowercase();
-    if haystack.contains("fabric") {
+    let libraries = json
+        .get("libraries")
+        .and_then(|value| value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.get("name").and_then(|value| value.as_str()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+        .to_lowercase();
+    let probe = format!("{haystack} {libraries}");
+    if probe.contains("neoforge") {
+        "NeoForge".to_owned()
+    } else if probe.contains("fabric") {
         "Fabric".to_owned()
-    } else if haystack.contains("forge") || haystack.contains("neoforge") {
-        "Forge".to_owned()
-    } else if haystack.contains("quilt") {
+    } else if probe.contains("quilt") {
         "Quilt".to_owned()
+    } else if probe.contains("forge") {
+        "Forge".to_owned()
     } else {
         "原版".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_instance_rejects_path_symbols() {
+        assert!(sanitize_instance("我的整合包").is_ok());
+        assert!(sanitize_instance("  ").is_err());
+        assert!(sanitize_instance("a/b").is_err());
+        assert!(sanitize_instance("a\\b").is_err());
+        assert!(sanitize_instance("..").is_err());
+        assert!(sanitize_instance("a:b").is_err());
+    }
+
+    #[test]
+    fn loader_of_detects_loader_without_dir_name() {
+        let fabric: serde_json::Value = serde_json::json!({
+            "id": "fabric-loader-0.16.9-1.20.1",
+            "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            "libraries": [{ "name": "net.fabricmc:fabric-loader:0.16.9" }]
+        });
+        assert_eq!(loader_of("我的世界-1", &fabric), "Fabric");
+
+        let vanilla: serde_json::Value = serde_json::json!({
+            "id": "1.20.1",
+            "mainClass": "net.minecraft.client.main.Main",
+            "libraries": [{ "name": "com.mojang:authlib:4.0.43" }]
+        });
+        assert_eq!(loader_of("生存服", &vanilla), "原版");
     }
 }

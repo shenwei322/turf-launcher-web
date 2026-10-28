@@ -42,8 +42,12 @@ pub fn start_download(
     app: AppHandle,
     state: State<'_, AppState>,
     version_id: String,
+    instance_id: Option<String>,
 ) -> Result<(), String> {
-    download::start(&app, state.inner(), &version_id)
+    match instance_id {
+        Some(name) => download::start_named(&app, state.inner(), &version_id, &name),
+        None => download::start(&app, state.inner(), &version_id),
+    }
 }
 
 #[tauri::command]
@@ -350,6 +354,7 @@ pub async fn install_loader(
     loader: String,
     game_version: String,
     loader_version: String,
+    instance_name: Option<String>,
 ) -> Result<String, String> {
     let settings = settings_of(&state);
     let http = state.http.clone();
@@ -361,6 +366,7 @@ pub async fn install_loader(
         &loader,
         &game_version,
         &loader_version,
+        instance_name.as_deref(),
     )
     .await
 }
