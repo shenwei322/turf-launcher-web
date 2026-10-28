@@ -1135,33 +1135,6 @@
   background: var(--accent-soft);
 }
 
-.dl-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 20px;
-  margin: 0 0 14px;
-}
-
-.dl-tool {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.dl-tool-label {
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.dl-select {
-  height: 30px;
-  min-width: 140px;
-  font-size: 12px;
-}
-
 .dl-path {
   max-width: 300px;
   height: 30px;
@@ -1498,6 +1471,111 @@
   gap: 24px;
   padding: 13px 0;
   border-top: 1px solid var(--line);
+}
+
+.setting-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding-bottom: 8px;
+}
+
+.setting-head .setting-label span,
+.setting-label span {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+.setting-note {
+  padding: 0 0 10px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.setting-note.danger {
+  color: var(--danger);
+}
+
+.src-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0 12px;
+}
+
+.src-option {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-items: start;
+  gap: 2px 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.src-option:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.src-option.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.src-name {
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.src-sub {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.src-ms {
+  justify-self: end;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.src-ms.idle {
+  color: var(--dim);
+  background: var(--surface-2);
+}
+
+.src-ms.fast {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.src-ms.mid {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.src-ms.slow,
+.src-ms.fail {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.src-probe {
+  flex: 0 0 auto;
 }
 
 .setting-label {

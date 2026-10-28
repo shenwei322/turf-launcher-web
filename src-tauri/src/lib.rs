@@ -92,6 +92,7 @@ pub fn run() {
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             commands::list_versions,
+            commands::probe_mirrors,
             commands::list_installed,
             commands::start_download,
             commands::pause_download,
@@ -132,6 +133,22 @@ pub fn run() {
                     apply_rounded_corners(&window);
                 }
             }
+
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<AppState>();
+                let settings = state
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                if !settings.auto_mirror {
+                    return;
+                }
+                let probes = mirror::probe(&state.http, &settings).await;
+                mirror::apply_preferred(&probes);
+            });
+
             Ok(())
         })
         .run(tauri::generate_context!())

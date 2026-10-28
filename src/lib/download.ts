@@ -51,11 +51,21 @@ export interface LauncherSettings {
   gameDir: string;
   mirror: "official" | "bmclapi" | "custom";
   customMirror: string;
+  autoMirror: boolean;
   connections: number;
   verifyFiles: boolean;
   javaPath: string;
   username: string;
   memoryMb: number;
+}
+
+export type MirrorId = LauncherSettings["mirror"];
+
+export interface MirrorProbe {
+  id: MirrorId;
+  label: string;
+  latencyMs: number;
+  ok: boolean;
 }
 
 export interface JavaInfo {
@@ -148,6 +158,9 @@ export const downloadApi = {
   },
   listInstalled() {
     return invoke<InstalledVersion[]>("list_installed");
+  },
+  probeMirrors() {
+    return invoke<MirrorProbe[]>("probe_mirrors");
   },
   start(versionId: string, instanceId?: string) {
     return invoke<void>("start_download", { versionId, instanceId });

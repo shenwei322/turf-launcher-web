@@ -21,7 +21,6 @@ import { DownloadQueue } from "../components/DownloadQueue";
 import { ErrorState } from "../components/ErrorState";
 import { GrassBlock } from "../components/GrassBlock";
 import { LoadingState } from "../components/LoadingState";
-import { Select } from "../components/Select";
 import type { DownloadKind } from "../data";
 import {
   downloadApi,
@@ -87,12 +86,6 @@ const LOADERS: { id: string; label: string; note: string; available: boolean }[]
   { id: "quilt", label: "Quilt", note: "选择加载器版本后安装", available: true },
   { id: "forge", label: "Forge", note: "需要官方安装器", available: false },
   { id: "neoforge", label: "NeoForge", note: "需要官方安装器", available: false },
-];
-
-const MIRRORS = [
-  { value: "bmclapi", label: "BMCLAPI", sub: "国内镜像，推荐" },
-  { value: "official", label: "官方源", sub: "Mojang 直连" },
-  { value: "custom", label: "自定义源", sub: "兼容 BMCLAPI 路径" },
 ];
 
 function groupOf(version: VersionEntry): VersionGroup {
@@ -262,13 +255,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     if (!root || !loaded) return;
 
     const ctx = gsap.context(() => {
-      gsap.from(".dl-toolbar > *", {
-        y: 8,
-        opacity: 0,
-        duration: 0.3,
-        stagger: 0.04,
-        ease: "power3.out",
-      });
       gsap.from(".dl-latest", {
         y: 10,
         opacity: 0,
@@ -431,21 +417,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
       .catch((error) => onToast(errorText(error)));
   };
 
-  const changeMirror = async (value: string) => {
-    if (!settings) return;
-    try {
-      const saved = await downloadApi.saveSettings({
-        ...settings,
-        mirror: value as LauncherSettings["mirror"],
-      });
-      setSettings(saved);
-      await loadManifest(true);
-      onToast("下载源已切换");
-    } catch (error) {
-      onToast(errorText(error));
-    }
-  };
-
   const openQueueWindow = () => {
     downloadApi.openQueueWindow().catch((error) => onToast(errorText(error)));
   };
@@ -546,19 +517,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         </nav>
 
         <div className="dl-body">
-          <div className="dl-toolbar">
-            <div className="dl-tool">
-              <span className="dl-tool-label">下载源</span>
-              <Select
-                value={settings?.mirror ?? "bmclapi"}
-                options={MIRRORS}
-                onChange={changeMirror}
-                ariaLabel="下载源"
-                triggerClassName="dl-select"
-              />
-            </div>
-          </div>
-
           <DownloadQueue
             tasks={tasks}
             onPause={handlePause}

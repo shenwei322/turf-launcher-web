@@ -9,7 +9,7 @@ use crate::{
     java::{self, JavaInfo},
     launch::{self, GameStatus},
     loader::LoaderVersion,
-    mirror::Mirror,
+    mirror::{self, Mirror, MirrorProbe},
     settings::{self, Settings},
     system, AppState,
 };
@@ -29,6 +29,17 @@ pub async fn list_versions(
 ) -> Result<ManifestView, String> {
     let mirror = Mirror::from_settings(&settings_of(&state));
     download::fetch_versions(state.inner(), &mirror, force).await
+}
+
+/// 无论 `autoMirror` 是否开启都实测一遍，界面需要显示每一项的延迟。
+#[tauri::command]
+pub async fn probe_mirrors(state: State<'_, AppState>) -> Result<Vec<MirrorProbe>, String> {
+    let settings = settings_of(&state);
+    let probes = mirror::probe(&state.http, &settings).await;
+    if settings.auto_mirror {
+        mirror::apply_preferred(&probes);
+    }
+    Ok(probes)
 }
 
 #[tauri::command]

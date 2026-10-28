@@ -528,6 +528,7 @@ mod tests {
             game_dir: dir.to_string_lossy().into_owned(),
             mirror: "official".to_owned(),
             custom_mirror: String::new(),
+            auto_mirror: false,
             connections: 8,
             verify_files: true,
             java_path: String::new(),
