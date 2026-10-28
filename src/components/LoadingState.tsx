@@ -15,20 +15,16 @@ export function LoadingState({ label, hint }: LoadingStateProps) {
     if (!root) return;
 
     const ctx = gsap.context(() => {
-      gsap.from(".loading-state-icon", {
-        scale: 0.82,
-        opacity: 0,
-        duration: 0.34,
-        ease: "power3.out",
-      });
-      gsap.from(".loading-state-text > *", {
-        y: 8,
-        opacity: 0,
-        duration: 0.3,
-        stagger: 0.06,
-        ease: "power3.out",
-        delay: 0.05,
-      });
+      gsap.fromTo(
+        ".loading-state-icon",
+        { scale: 0.82, opacity: 0 },
+        { scale: 1, opacity: 1, duration: 0.34, ease: "power3.out" }
+      );
+      gsap.fromTo(
+        ".loading-state-text > *",
+        { y: 8, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.3, stagger: 0.06, ease: "power3.out", delay: 0.05 }
+      );
     }, root);
 
     const spin = gsap.to(".loading-state-spinner", {
@@ -53,6 +49,7 @@ export function LoadingState({ label, hint }: LoadingStateProps) {
       spin.kill();
       dots.kill();
       ctx.revert();
+      gsap.set(".loading-state-dot", { clearProps: "opacity,transform" });
     };
   }, []);
 

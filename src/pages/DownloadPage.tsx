@@ -291,19 +291,15 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     const root = rootRef.current;
     if (!root) return;
 
-    const nav = root.querySelector(".dl-nav");
-    if (!nav) return;
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        ".dl-nav",
+        { x: -8, opacity: 0 },
+        { x: 0, opacity: 1, duration: 0.3, ease: "power2.out" }
+      );
+    }, root);
 
-    const enter = gsap.from(nav, {
-      x: -8,
-      opacity: 0,
-      duration: 0.3,
-      ease: "power2.out",
-    });
-
-    return () => {
-      enter.kill();
-    };
+    return () => ctx.revert();
   }, []);
 
   const versions: VersionEntry[] = manifest?.versions ?? [];

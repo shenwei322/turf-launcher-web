@@ -50,7 +50,6 @@ export function Sidebar({
   const brandRef = useRef<HTMLDivElement>(null);
   const chevRef = useRef<HTMLSpanElement>(null);
   const runningRef = useRef<HTMLButtonElement>(null);
-  const runningFirst = useRef(true);
   const firstRun = useRef(true);
 
   useLayoutEffect(() => {
@@ -105,25 +104,11 @@ export function Sidebar({
     gsap.killTweensOf(element);
     if (runningCount === 0) return;
 
-    if (runningFirst.current) {
-      runningFirst.current = false;
-      gsap.from(element, {
-        y: 10,
-        opacity: 0,
-        scale: 0.96,
-        duration: 0.3,
-        ease: "power3.out",
-      });
-      return;
-    }
-
-    const enter = gsap.from(element, {
-      y: 10,
-      opacity: 0,
-      scale: 0.96,
-      duration: 0.3,
-      ease: "power3.out",
-    });
+    const enter = gsap.fromTo(
+      element,
+      { y: 10, opacity: 0, scale: 0.96 },
+      { y: 0, opacity: 1, scale: 1, duration: 0.3, ease: "power3.out" }
+    );
 
     return () => {
       enter.kill();

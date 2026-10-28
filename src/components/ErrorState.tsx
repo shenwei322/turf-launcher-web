@@ -16,31 +16,26 @@ export function ErrorState({ message, onRetry, retryLabel = "重试" }: ErrorSta
     if (!root) return;
 
     const ctx = gsap.context(() => {
-      gsap.from(".error-state-icon", {
-        scale: 0.7,
-        opacity: 0,
-        duration: 0.3,
-        ease: "back.out(2.2)",
-      });
-      gsap.from(".error-state-icon svg", {
-        rotate: -12,
-        duration: 0.42,
-        ease: "power2.out",
-      });
-      gsap.from(".error-state-message", {
-        y: 8,
-        opacity: 0,
-        duration: 0.3,
-        ease: "power3.out",
-        delay: 0.06,
-      });
-      gsap.from(".error-state-action", {
-        y: 6,
-        opacity: 0,
-        duration: 0.28,
-        ease: "power3.out",
-        delay: 0.12,
-      });
+      gsap.fromTo(
+        ".error-state-icon",
+        { scale: 0.7, opacity: 0 },
+        { scale: 1, opacity: 1, duration: 0.3, ease: "back.out(2.2)" }
+      );
+      gsap.fromTo(
+        ".error-state-icon svg",
+        { rotate: -12 },
+        { rotate: 0, duration: 0.42, ease: "power2.out" }
+      );
+      gsap.fromTo(
+        ".error-state-message",
+        { y: 8, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.3, ease: "power3.out", delay: 0.06 }
+      );
+      gsap.fromTo(
+        ".error-state-action",
+        { y: 6, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.28, ease: "power3.out", delay: 0.12 }
+      );
     }, root);
 
     const ring = gsap.fromTo(
