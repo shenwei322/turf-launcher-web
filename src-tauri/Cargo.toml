@@ -1,6 +1,6 @@
 [package]
 name = "turf-launcher"
-version = "0.2.1"
+version = "0.2.2"
 description = "Turf Launcher"
 edition = "2021"
 rust-version = "1.77.2"
