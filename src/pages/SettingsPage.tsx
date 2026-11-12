@@ -1,7 +1,7 @@
 import type { PageId } from "../types";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { Coffee, FileText, FolderOpen, Globe, Info, Monitor, RefreshCw, Settings } from "lucide-react";
+import { Coffee, FileText, FolderOpen, Globe, Info, Monitor, RefreshCw, Settings, SlidersHorizontal } from "lucide-react";
 import { BackLink } from "../components/BackLink";
 import { JavaRuntimePanel } from "../components/JavaRuntimePanel";
 import { Segmented } from "../components/Segmented";
@@ -427,7 +427,10 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
           {active === "launcher" && (
             <>
               <section className="card setting-card">
-                <div className="setting-group-title">基础设置</div>
+                <div className="setting-group-title">
+                  <SlidersHorizontal className="setting-group-icon" size={14} />
+                  基础设置
+                </div>
                 <div className="setting-hint">
                   这里改的是所有实例共用的默认值；单个实例的内存、Java 路径与 JVM 参数在「实例 → 设置 → 实例设置（覆盖全局）」里调整，留空即沿用这里。
                 </div>                <button
@@ -499,7 +502,10 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
               </section>
 
               <section className="card setting-card">
-                <div className="setting-group-title">目录</div>
+                <div className="setting-group-title">
+                  <FolderOpen className="setting-group-icon" size={14} />
+                  目录
+                </div>
 
                 <div className="setting-row setting-row-stack">
                   <div className="setting-label">
@@ -551,7 +557,10 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
               </section>
 
               <section className="card setting-card">
-                <div className="setting-group-title">下载与网络</div>
+                <div className="setting-group-title">
+                  <Globe className="setting-group-icon" size={14} />
+                  下载与网络
+                </div>
 
                 <div className="setting-head">
                   <div className="setting-label">
@@ -713,7 +722,10 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
 
           {active === "logs" && (
             <section className="card setting-card">
-              <div className="setting-group-title">日志</div>
+              <div className="setting-group-title">
+                <FileText className="setting-group-icon" size={14} />
+                日志
+              </div>
 
               <div className="setting-row">
                 <div className="setting-label">
@@ -753,7 +765,10 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
 
           {active === "about" && (
             <section className="card setting-card">
-              <div className="setting-group-title">关于</div>
+              <div className="setting-group-title">
+                <Info className="setting-group-icon" size={14} />
+                关于
+              </div>
 
               <div className="setting-row">
                 <div className="setting-label">
