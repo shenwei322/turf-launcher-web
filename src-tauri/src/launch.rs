@@ -1,5 +1,6 @@
 use std::{
-    fs::{self, File},
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -7,9 +8,12 @@ use std::{
 };
 
 use serde::Serialize;
-use serde_json::Value;
+use tauri::Emitter;
 
 use crate::{account::LaunchAccount, java, settings::Settings};
+
+mod args;
+mod pipeline;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,462 +23,274 @@ pub struct GameStatus {
     pub started_at: u64,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    pub version_id: String,
+    pub pid: u32,
+    pub line: String,
+    pub stream: String,
+}
+
 pub struct GameHandle {
     child: Child,
     status: GameStatus,
 }
 
-pub type GameState = Arc<Mutex<Option<GameHandle>>>;
+pub type GameState = Arc<Mutex<Vec<GameHandle>>>;
 
 pub fn launch(
+    app: &tauri::AppHandle,
     game: &GameState,
     settings: &Settings,
     account: &LaunchAccount,
     version_id: &str,
 ) -> Result<GameStatus, String> {
-    if let Some(running) = status(game) {
-        return Err(format!("{} 已在运行", running.version_id));
+    let handle = app.clone();
+    let mut reporter = pipeline::Reporter::new(version_id, move |event| {
+        let _ = handle.emit("game://stage", event);
+    });
+
+    let patch = reporter.step("resolve", || {
+        crate::version::patch::build(settings, version_id)
+    })?;
+    let runtime = reporter.step("java", || {
+        java::pick(&patch.settings.java_path, patch.required_java)
+    })?;
+    let args = reporter.step("arguments", || {
+        args::build(&patch, &patch.settings, account)
+    })?;
+    // 首次进入游戏时直接落到简体中文，并关闭辅助功能引导页。
+    let _ = ensure_chinese_language(&patch.game_root);
+    let (mut child, log_path) = reporter.step("spawn", || {
+        let log_path = game_log(&patch.game_root)?;
+        let child = spawn(&runtime.path, &args, &patch.game_root)?;
+        Ok((child, log_path))
+    })?;
+
+    let pid = child.id();
+    let version = version_id.to_owned();
+    let level = patch.settings.log_level.clone();
+    let verbose_stderr = patch.settings.error_report;
+
+    if let Some(stream) = child.stdout.take() {
+        spawn_log_reader(
+            app.clone(),
+            version.clone(),
+            pid,
+            stream,
+            "stdout",
+            log_path.clone(),
+            level.clone(),
+            verbose_stderr,
+        );
     }
-
-    let game_dir = PathBuf::from(&settings.game_dir);
-    let version_dir = game_dir.join("versions").join(version_id);
-    let json_path = version_dir.join(format!("{version_id}.json"));
-    if !json_path.is_file() {
-        return Err(format!("找不到版本文件：{}", json_path.display()));
+    if let Some(stream) = child.stderr.take() {
+        spawn_log_reader(
+            app.clone(),
+            version,
+            pid,
+            stream,
+            "stderr",
+            log_path,
+            level,
+            verbose_stderr,
+        );
     }
-    let (json, jar_id) = resolve_version(&game_dir, version_id, 0)?;
-
-    let required = json
-        .pointer("/javaVersion/majorVersion")
-        .and_then(Value::as_u64)
-        .unwrap_or(8) as u32;
-    let runtime = java::pick(&settings.java_path, required)?;
-    let args = build_arguments(&json, &game_dir, version_id, &jar_id, settings, account)?;
-    let log = game_log(&game_dir)?;
-
-    let child = Command::new(javaw_path(&runtime.path))
-        .args(&args)
-        .current_dir(&game_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(
-            log.try_clone()
-                .map_err(|error| format!("打开日志失败：{error}"))?,
-        ))
-        .stderr(Stdio::from(log))
-        .spawn()
-        .map_err(|error| format!("启动游戏失败：{error}"))?;
 
     let status = GameStatus {
         version_id: version_id.to_owned(),
-        pid: child.id(),
+        pid,
         started_at: now_ms(),
     };
-    *game.lock().unwrap_or_else(|error| error.into_inner()) = Some(GameHandle {
-        child,
-        status: status.clone(),
-    });
+    game.lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(GameHandle {
+            child,
+            status: status.clone(),
+        });
 
+    reporter.finish();
     Ok(status)
 }
-
-pub fn stop(game: &GameState) -> Result<(), String> {
+/// javaw 不写标准输出，抓日志必须用 java.exe，并用 CREATE_NO_WINDOW 避免弹控制台。
+fn spawn(runtime: &str, args: &[String], game_root: &Path) -> Result<Child, String> {
+    let mut command = Command::new(runtime);
+    command
+        .args(args)
+        .current_dir(game_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+        .spawn()
+        .map_err(|error| format!("创建进程失败：{error}"))
+}
+pub fn stop(game: &GameState, pid: u32) -> Result<(), String> {
     let mut guard = game.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(handle) = guard.as_mut() else {
+    let Some(index) = guard.iter().position(|handle| handle.status.pid == pid) else {
         return Err("没有正在运行的游戏".to_owned());
     };
 
+    let mut handle = guard.remove(index);
     match handle.child.kill() {
         Ok(()) => {
             let _ = handle.child.wait();
-            *guard = None;
             Ok(())
         }
         Err(error) => Err(format!("结束进程失败：{error}")),
     }
 }
 
-pub fn status(game: &GameState) -> Option<GameStatus> {
+pub fn status(game: &GameState) -> Vec<GameStatus> {
     let mut guard = game.lock().unwrap_or_else(|error| error.into_inner());
-    let handle = guard.as_mut()?;
-
-    match handle.child.try_wait() {
-        Ok(Some(_)) => {
-            *guard = None;
-            None
-        }
-        Ok(None) => Some(handle.status.clone()),
-        Err(_) => None,
-    }
+    guard.retain_mut(|handle| matches!(handle.child.try_wait(), Ok(None)));
+    guard.iter().map(|handle| handle.status.clone()).collect()
 }
 
-fn resolve_version(
-    game_dir: &Path,
-    version_id: &str,
-    depth: usize,
-) -> Result<(Value, String), String> {
-    if depth > 8 {
-        return Err("版本继承层级过深".to_owned());
-    }
-    let dir = game_dir.join("versions").join(version_id);
-    let path = dir.join(format!("{version_id}.json"));
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("读取版本 JSON 失败（{version_id}）：{error}"))?;
-    let json: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("版本 JSON 解析失败（{version_id}）：{error}"))?;
-    let jar_id = if dir.join(format!("{version_id}.jar")).is_file() {
-        version_id.to_owned()
-    } else {
-        version_id.to_owned()
-    };
-
-    let Some(parent) = json.get("inheritsFrom").and_then(Value::as_str) else {
-        return Ok((json, jar_id));
-    };
-    let (parent_json, parent_jar) = resolve_version(game_dir, parent, depth + 1)?;
-    let parent_jar = if game_dir
-        .join("versions")
-        .join(&parent_jar)
-        .join(format!("{parent_jar}.jar"))
-        .is_file()
-    {
-        parent_jar
-    } else {
-        jar_id
-    };
-    Ok((merge_version(parent_json, json), parent_jar))
+fn game_log(game_dir: &Path) -> Result<PathBuf, String> {
+    let dir = game_dir.join("logs");
+    fs::create_dir_all(&dir).map_err(|error| format!("创建日志目录失败：{error}"))?;
+    let path = dir.join("turf-launcher.log");
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| format!("创建日志文件失败：{error}"))?;
+    let _ = writeln!(file, "\n===== 启动 {} =====", local_stamp());
+    Ok(path)
 }
 
-fn merge_version(mut parent: Value, child: Value) -> Value {
-    let Some(child_object) = child.as_object() else {
-        return parent;
-    };
+/// options.txt 是 Minecraft 的客户端设置；写入语言和引导标记后再启动。
+fn ensure_chinese_language(game_root: &Path) -> Result<(), String> {
+    let path = game_root.join("options.txt");
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut has_lang = false;
+    let mut has_onboard = false;
 
-    for (key, value) in child_object {
-        match key.as_str() {
-            "libraries" => {
-                let mut merged = parent
-                    .get("libraries")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                if let Some(list) = value.as_array() {
-                    for library in list {
-                        let name = library
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        if let Some(index) = merged
-                            .iter()
-                            .position(|item| item.get("name").and_then(Value::as_str) == Some(name))
-                        {
-                            merged[index] = library.clone();
-                        } else {
-                            merged.push(library.clone());
-                        }
-                    }
-                }
-                parent["libraries"] = Value::Array(merged);
+    for line in &mut lines {
+        if line.starts_with("lang:") {
+            has_lang = true;
+            if line != "lang:zh_cn" {
+                *line = "lang:zh_cn".to_owned();
             }
-            "arguments" => {
-                for field in ["game", "jvm"] {
-                    let mut merged = parent
-                        .pointer(&format!("/arguments/{field}"))
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    if let Some(list) = value.get(field).and_then(Value::as_array) {
-                        merged.extend(list.iter().cloned());
-                    }
-                    parent[format!("arguments/{field}")] = Value::Array(merged);
-                }
-            }
-            _ => {
-                parent[key] = value.clone();
+        } else if line.starts_with("onboardAccessibility:") {
+            has_onboard = true;
+            if line != "onboardAccessibility:false" {
+                *line = "onboardAccessibility:false".to_owned();
             }
         }
     }
 
-    parent
+    if !has_lang {
+        lines.push("lang:zh_cn".to_owned());
+    }
+    if !has_onboard {
+        lines.push("onboardAccessibility:false".to_owned());
+    }
+
+    fs::write(&path, format!("{}\n", lines.join("\n")))
+        .map_err(|error| format!("写入 Minecraft 语言设置失败：{error}"))
 }
 
-fn build_arguments(
-    json: &Value,
-    game_dir: &Path,
-    version_id: &str,
-    jar_id: &str,
-    settings: &Settings,
-    account: &LaunchAccount,
-) -> Result<Vec<String>, String> {
-    let main_class = json
-        .get("mainClass")
-        .and_then(Value::as_str)
-        .ok_or("版本 JSON 缺少 mainClass")?;
-    let assets_index = json
-        .pointer("/assetIndex/id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let libraries_dir = game_dir.join("libraries");
-    let assets_dir = game_dir.join("assets");
-    let version_dir = game_dir.join("versions").join(version_id);
-    let natives_dir = version_dir.join("natives");
-    let classpath = classpath(json, &libraries_dir, &version_dir, jar_id, version_id);
-    let memory = settings.memory_mb.max(512);
-
-    let mut args: Vec<String> = vec![
-        "-XX:+UseG1GC".to_owned(),
-        "-XX:-UseAdaptiveSizePolicy".to_owned(),
-        "-XX:-OmitStackTraceInFastThrow".to_owned(),
-        "-Dfml.ignoreInvalidMinecraftCertificates=True".to_owned(),
-        "-Dfml.ignorePatchDiscrepancies=True".to_owned(),
-        "-Dlog4j2.formatMsgNoLookups=true".to_owned(),
-        "-Dminecraft.launcher.brand=Turf Launcher".to_owned(),
-        format!("-Dminecraft.launcher.version={}", env!("CARGO_PKG_VERSION")),
-        "-Dos.name=Windows 10".to_owned(),
-        "-Dos.version=10.0".to_owned(),
-        format!("-Xmx{memory}m"),
-    ];
-
-    if natives_dir.is_dir() {
-        args.push(format!("-Djava.library.path={}", natives_dir.display()));
+#[cfg(target_os = "windows")]
+fn local_stamp() -> String {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(time: *mut SystemTime);
     }
 
-    if let Some(jvm) = json.pointer("/arguments/jvm").and_then(Value::as_array) {
-        for entry in jvm {
-            match entry {
-                Value::String(text) => args.push(text.clone()),
-                Value::Object(_) => {
-                    if !rule_allows(entry.get("rules")) {
-                        continue;
-                    }
-                    if let Some(value) = entry.get("value") {
-                        push_strings(&mut args, value);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if !args.iter().any(|arg| arg == "-cp" || arg == "-classpath") {
-        args.push("-cp".to_owned());
-        args.push(classpath.clone());
-    }
-
-    args.push(main_class.to_owned());
-
-    if let Some(game) = json.pointer("/arguments/game").and_then(Value::as_array) {
-        for entry in game {
-            match entry {
-                Value::String(text) => args.push(text.clone()),
-                Value::Object(_) => {
-                    if !rule_allows(entry.get("rules")) {
-                        continue;
-                    }
-                    if let Some(value) = entry.get("value") {
-                        push_strings(&mut args, value);
-                    }
-                }
-                _ => {}
-            }
-        }
-    } else if let Some(legacy) = json.get("minecraftArguments").and_then(Value::as_str) {
-        args.extend(legacy.split_whitespace().map(str::to_owned));
-    }
-
-    let replacements = [
-        ("${auth_player_name}", account.username.clone()),
-        ("${version_name}", version_id.to_owned()),
-        ("${game_directory}", game_dir.to_string_lossy().into_owned()),
-        ("${assets_root}", assets_dir.to_string_lossy().into_owned()),
-        ("${game_assets}", assets_dir.to_string_lossy().into_owned()),
-        ("${assets_index_name}", assets_index.to_owned()),
-        ("${auth_uuid}", account.uuid.clone()),
-        (
-            "${auth_access_token}",
-            if account.access_token.is_empty() {
-                "0".to_owned()
-            } else {
-                account.access_token.clone()
-            },
-        ),
-        (
-            "${user_type}",
-            if account.account_type == "微软账户" {
-                "msa".to_owned()
-            } else {
-                "legacy".to_owned()
-            },
-        ),
-        ("${version_type}", "Turf Launcher".to_owned()),
-        ("${user_properties}", "{}".to_owned()),
-        (
-            "${natives_directory}",
-            natives_dir.to_string_lossy().into_owned(),
-        ),
-        ("${launcher_name}", "Turf Launcher".to_owned()),
-        ("${launcher_version}", env!("CARGO_PKG_VERSION").to_owned()),
-        ("${classpath_separator}", ";".to_owned()),
-        ("${classpath}", classpath),
-        (
-            "${library_directory}",
-            libraries_dir.to_string_lossy().into_owned(),
-        ),
-        ("${max_memory}", memory.to_string()),
-        ("${authlib_injector_param}", String::new()),
-        ("${clientid}", String::new()),
-        ("${auth_xuid}", String::new()),
-        ("${user_properties}", "{}".to_owned()),
-    ];
-
-    for arg in &mut args {
-        for (key, value) in &replacements {
-            if arg.contains(key) {
-                *arg = arg.replace(key, value);
-            }
-        }
-    }
-
-    Ok(args)
-}
-
-fn maven_path(name: &str) -> String {
-    let mut parts = name.split(':');
-    let group = parts.next().unwrap_or_default();
-    let artifact = parts.next().unwrap_or_default();
-    let version = parts.next().unwrap_or_default();
-    let classifier = parts.next();
-    let file = match classifier {
-        Some(value) if !value.is_empty() => format!("{artifact}-{version}-{value}.jar"),
-        _ => format!("{artifact}-{version}.jar"),
-    };
+    let mut time = SystemTime::default();
+    unsafe { GetLocalTime(&mut time) };
     format!(
-        "{}/{}/{}/{}",
-        group.replace('.', "/"),
-        artifact,
-        version,
-        file
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        time.year, time.month, time.day, time.hour, time.minute, time.second
     )
 }
 
-fn classpath(
-    json: &Value,
-    libraries_dir: &Path,
-    version_dir: &Path,
-    jar_id: &str,
-    version_id: &str,
-) -> String {
-    let mut entries: Vec<String> = Vec::new();
-
-    if let Some(libraries) = json.get("libraries").and_then(Value::as_array) {
-        for library in libraries {
-            if !rule_allows(library.get("rules")) {
-                continue;
-            }
-            let path = library
-                .pointer("/downloads/artifact/path")
-                .and_then(Value::as_str)
-                .map(|value| value.to_owned())
-                .or_else(|| library.get("name").and_then(Value::as_str).map(maven_path));
-            let Some(path) = path else {
-                continue;
-            };
-            let entry = libraries_dir.join(path).to_string_lossy().into_owned();
-            if !entries.contains(&entry) {
-                entries.push(entry);
-            }
-        }
-    }
-
-    let client_jar = if version_dir.join(format!("{version_id}.jar")).is_file() {
-        version_dir.join(format!("{version_id}.jar"))
-    } else {
-        libraries_dir
-            .parent()
-            .unwrap_or(version_dir)
-            .join("versions")
-            .join(jar_id)
-            .join(format!("{jar_id}.jar"))
-    };
-    entries.push(client_jar.to_string_lossy().into_owned());
-
-    entries.join(";")
+#[cfg(not(target_os = "windows"))]
+fn local_stamp() -> String {
+    now_ms().to_string()
 }
 
-fn rule_allows(rules: Option<&Value>) -> bool {
-    let Some(Value::Array(rules)) = rules else {
-        return true;
-    };
-    if rules.is_empty() {
-        return true;
-    }
+/// 游戏进程的 stdout/stderr 同时写入 turf-launcher.log 并通过事件推给界面；
+/// 事件在读取线程里发，避免阻塞启动命令返回。
+fn spawn_log_reader(
+    app: tauri::AppHandle,
+    version_id: String,
+    pid: u32,
+    stream: impl Read + Send + 'static,
+    kind: &'static str,
+    path: PathBuf,
+    level: String,
+    verbose_stderr: bool,
+) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        let mut buffer = Vec::new();
 
-    let mut allowed = false;
-    for rule in rules {
-        let action = rule
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or("allow");
-        if rule_matches(rule) {
-            allowed = action == "allow";
-        }
-    }
-
-    allowed
-}
-
-fn rule_matches(rule: &Value) -> bool {
-    if let Some(os) = rule.get("os") {
-        if let Some(name) = os.get("name").and_then(Value::as_str) {
-            if name != "windows" {
-                return false;
-            }
-        }
-        if let Some(arch) = os.get("arch").and_then(Value::as_str) {
-            if arch != "x86_64" && arch != "amd64" {
-                return false;
-            }
-        }
-    }
-
-    if let Some(features) = rule.get("features").and_then(Value::as_object) {
-        for value in features.values() {
-            if value.as_bool().unwrap_or(false) {
-                return false;
-            }
-        }
-    }
-
-    true
-}
-
-fn push_strings(target: &mut Vec<String>, value: &Value) {
-    match value {
-        Value::String(text) => target.push(text.clone()),
-        Value::Array(items) => {
-            for item in items {
-                if let Value::String(text) = item {
-                    target.push(text.clone());
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buffer).trim_end().to_owned();
+                    if !(kind == "stderr" && verbose_stderr) && !keep(&level, &line) {
+                        continue;
+                    }
+                    if let Some(file) = file.as_mut() {
+                        let _ = writeln!(file, "{line}");
+                    }
+                    if !line.is_empty() {
+                        let _ = app.emit(
+                            "game://log",
+                            LogLine {
+                                version_id: version_id.clone(),
+                                pid,
+                                line,
+                                stream: kind.to_owned(),
+                            },
+                        );
+                    }
                 }
+                Err(_) => break,
             }
         }
-        _ => {}
-    }
+    });
 }
 
-fn game_log(game_dir: &Path) -> Result<File, String> {
-    let dir = game_dir.join("logs");
-    fs::create_dir_all(&dir).map_err(|error| format!("创建日志目录失败：{error}"))?;
-    File::create(dir.join("turf-launcher.log"))
-        .map_err(|error| format!("创建日志文件失败：{error}"))
-}
-
-fn javaw_path(java: &str) -> PathBuf {
-    let path = PathBuf::from(java);
-    let candidate = path.with_file_name("javaw.exe");
-    if candidate.is_file() {
-        candidate
-    } else {
-        path
+/// Minecraft 的日志行形如 `[08:18:07] [Client thread/INFO]: ...`，按方括号里的级别过滤。
+fn keep(level: &str, line: &str) -> bool {
+    let error = line.contains("/ERROR]") || line.contains("/FATAL]");
+    let warn = line.contains("/WARN]");
+    match level {
+        "error" => error,
+        "warn" => error || warn,
+        "debug" => true,
+        _ => !line.contains("/DEBUG]") && !line.contains("/TRACE]"),
     }
 }
 
@@ -489,79 +305,26 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    fn read(path: &Path) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(path).expect("read")).expect("json")
-    }
-
     #[test]
-    fn merge_fabric_profile_into_parent() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.tmp-verify/game");
-        let parent = dir.join("versions/1.20.1/1.20.1.json");
-        let child =
-            dir.join("versions/fabric-loader-0.16.9-1.20.1/fabric-loader-0.16.9-1.20.1.json");
-        if !parent.is_file() || !child.is_file() {
-            return;
-        }
-
-        let merged = merge_version(read(&parent), read(&child));
-        assert_eq!(
-            merged.get("mainClass").and_then(Value::as_str),
-            Some("net.fabricmc.loader.impl.launch.knot.KnotClient")
-        );
-        assert_eq!(
-            merged
-                .get("assetIndex")
-                .and_then(|value| value.get("id"))
-                .and_then(Value::as_str),
-            Some("5")
-        );
-        let libraries = merged
-            .get("libraries")
-            .and_then(Value::as_array)
-            .expect("libraries");
-        assert!(libraries.len() > 20);
-        assert!(libraries
-            .iter()
-            .any(|item| item.get("name").and_then(Value::as_str) == Some("org.ow2.asm:asm:9.7.1")));
-
-        let settings = Settings {
-            game_dir: dir.to_string_lossy().into_owned(),
-            mirror: "official".to_owned(),
-            custom_mirror: String::new(),
-            auto_mirror: false,
-            connections: 8,
-            verify_files: true,
-            java_path: String::new(),
-            username: "Player".to_owned(),
-            memory_mb: 2048,
-        };
-        let account = LaunchAccount {
-            username: "Player".to_owned(),
-            uuid: "00000000000000000000000000000000".to_owned(),
-            access_token: String::new(),
-            account_type: "离线账户".to_owned(),
-        };
-        let args = build_arguments(
-            &merged,
-            &dir,
-            "fabric-loader-0.16.9-1.20.1",
-            "1.20.1",
-            &settings,
-            &account,
+    fn forces_chinese_language_and_skips_onboarding() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("turf-options-{}", now_ms()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::write(
+            dir.join("options.txt"),
+            "lang:en_us\nonboardAccessibility:true\nfov:0.5\n",
         )
-        .expect("args");
+        .expect("seed options");
 
-        assert!(args.iter().any(|arg| arg == "-cp"));
-        assert!(args
-            .iter()
-            .any(|arg| arg.contains("fabric-loader-0.16.9.jar")));
-        assert!(args
-            .iter()
-            .any(|arg| arg.contains("versions\\1.20.1\\1.20.1.jar")));
-        assert!(args
-            .iter()
-            .any(|arg| arg == "net.fabricmc.loader.impl.launch.knot.KnotClient"));
-        let leftover: Vec<&String> = args.iter().filter(|arg| arg.contains("${")).collect();
-        assert!(leftover.is_empty(), "未替换：{leftover:?}");
+        ensure_chinese_language(&dir).expect("write options");
+
+        let text = fs::read_to_string(dir.join("options.txt")).expect("read options");
+        assert!(text.contains("lang:zh_cn"));
+        assert!(text.contains("onboardAccessibility:false"));
+        assert!(text.contains("fov:0.5"));
+        assert!(!text.contains("lang:en_us"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
