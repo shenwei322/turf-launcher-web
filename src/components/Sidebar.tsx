@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, type ComponentType } from "react";
 import gsap from "gsap";
-import { Activity, ChevronRight, Download, Layers, Play, Settings, UserRound } from "lucide-react";
-import { GrassBlock } from "./GrassBlock";
+import { ChevronRight } from "lucide-react";
+import { AnimatedIcon } from "./AnimatedIcon";
+import { McVersionIcon } from "./McVersionIcon";
 import { PixelAvatar } from "./PixelAvatar";
 import type { PageId } from "../types";
 
@@ -12,11 +13,27 @@ interface NavEntry {
 }
 
 const NAV: NavEntry[] = [
-  { id: "home", label: "启动游戏", Icon: Play },
-  { id: "download", label: "下载中心", Icon: Download },
-  { id: "versions", label: "实例管理", Icon: Layers },
-  { id: "account", label: "账户管理", Icon: UserRound },
-  { id: "settings", label: "设置", Icon: Settings },
+  { id: "home", label: "启动游戏", Icon: (props) => <AnimatedIcon name="home" {...props} /> },
+  {
+    id: "download",
+    label: "下载中心",
+    Icon: (props) => <AnimatedIcon name="download" {...props} />,
+  },
+  {
+    id: "versions",
+    label: "实例管理",
+    Icon: (props) => <AnimatedIcon name="layers" {...props} />,
+  },
+  {
+    id: "account",
+    label: "账户管理",
+    Icon: (props) => <AnimatedIcon name="user" {...props} />,
+  },
+  {
+    id: "settings",
+    label: "设置",
+    Icon: (props) => <AnimatedIcon name="settings" {...props} />,
+  },
 ];
 
 function PlayerHead({ tone }: { tone: number }) {
@@ -119,7 +136,7 @@ export function Sidebar({
     <aside className={`sidebar${collapsed ? " is-collapsed" : ""}`} ref={rootRef}>
       <div className="brand" ref={brandRef}>
         <span className="brand-mark">
-          <GrassBlock size={24} />
+          <McVersionIcon size={24} />
         </span>
         <span className="brand-text" data-label>
           <strong>Turf</strong>
@@ -152,7 +169,7 @@ export function Sidebar({
           title={`运行中 ${runningCount} 个 · ${runningLabel}`}
           onClick={() => onNavigate("running")}
         >
-          <Activity size={16} />
+          <AnimatedIcon name="activity" size={16} />
           <span className="running-text">
             <strong>运行中</strong>
             <span>{runningLabel}</span>
