@@ -105,6 +105,15 @@ export interface JavaEntry extends JavaInfo {
   valid: boolean;
 }
 
+export interface JavaInstallProgress {
+  phase: string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  speed: number;
+  message: string;
+}
+
 export interface MemoryInfo {
   totalMb: number;
   availableMb: number;
@@ -284,6 +293,9 @@ export const downloadApi = {
   },
   probeJava(path: string) {
     return invoke<JavaEntry>("probe_java", { path });
+  },
+  installJava(feature: number) {
+    return invoke<JavaEntry>("install_java", { feature });
   },
   systemMemory() {
     return invoke<MemoryInfo>("system_memory");
