@@ -1,7 +1,8 @@
 import type { PageId } from "../types";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import gsap from "gsap";
-import { Coffee, FileText, FolderOpen, Globe, Info, Monitor, RefreshCw, Settings, SlidersHorizontal } from "lucide-react";
+import { FileText, FolderOpen, Globe, Info, RefreshCw, Settings, SlidersHorizontal } from "lucide-react";
+import { AnimatedIcon } from "../components/AnimatedIcon";
 import { BackLink } from "../components/BackLink";
 import { JavaRuntimePanel } from "../components/JavaRuntimePanel";
 import { Segmented } from "../components/Segmented";
@@ -28,14 +29,30 @@ type SectionId = "launcher" | "java" | "logs" | "about";
 interface SettingsSection {
   id: SectionId;
   label: string;
-  Icon: typeof Monitor;
+  Icon: ComponentType<{ size?: number }>;
 }
 
 const SECTIONS: SettingsSection[] = [
-  { id: "launcher", label: "启动器设置", Icon: Monitor },
-  { id: "java", label: "Java 运行时", Icon: Coffee },
-  { id: "logs", label: "日志与诊断", Icon: FileText },
-  { id: "about", label: "关于", Icon: Info },
+  {
+    id: "launcher",
+    label: "启动器设置",
+    Icon: (props) => <AnimatedIcon name="monitor" {...props} />,
+  },
+  {
+    id: "java",
+    label: "Java 运行时",
+    Icon: (props) => <AnimatedIcon name="coffee" {...props} />,
+  },
+  {
+    id: "logs",
+    label: "日志与诊断",
+    Icon: (props) => <AnimatedIcon name="fileText" {...props} />,
+  },
+  {
+    id: "about",
+    label: "关于",
+    Icon: (props) => <AnimatedIcon name="info" {...props} />,
+  },
 ];
 
 const SOURCE_ITEMS: { id: MirrorId; label: string; sub: string }[] = [
@@ -417,7 +434,7 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
               aria-current={active === id ? "page" : undefined}
               onClick={() => goTo(id)}
             >
-              <Icon size={15} strokeWidth={1.7} />
+              <Icon size={15} />
               {label}
             </button>
           ))}
