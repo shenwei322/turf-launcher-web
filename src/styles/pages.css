@@ -6098,3 +6098,15 @@
 .md-heading-icon .is-fix {
   color: #c47f17;
 }
+
+.setting-group-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.setting-group-icon {
+  flex: 0 0 auto;
+  color: var(--accent);
+  stroke-width: 1.9;
+}
