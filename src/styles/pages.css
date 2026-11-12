@@ -6085,3 +6085,16 @@
   min-width: 104px;
   justify-content: center;
 }
+
+.md-heading-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 6px;
+  vertical-align: -2px;
+  color: var(--accent);
+}
+
+.md-heading-icon .is-fix {
+  color: #c47f17;
+}
