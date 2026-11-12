@@ -321,12 +321,15 @@ export function VersionsPage({
   /// 启动流程：弹窗展示后端阶段，进程创建后直接进入运行页。
   const runLaunch = async (versionId: string, model: Loader) => {
     if (!versionId || launching) return;
+    const startedAt = Date.now();
     setLaunching(true);
     setStage(null);
 
     try {
       const status = await downloadApi.startGame(versionId);
       setStage({ versionId, stage: "ready", label: "游戏已启动", progress: 100, error: "" });
+      const wait = Math.max(0, 1500 - (Date.now() - startedAt));
+      if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
       setLaunching(false);
       onLaunched(versionId, model, status);
     } catch (error) {
