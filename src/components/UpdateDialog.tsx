@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { ArrowDownToLine, ArrowLeftRight, ArrowRight, ExternalLink, RefreshCw, ShieldAlert } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowRight, ExternalLink, RefreshCw, ShieldAlert, Sparkles, Wrench } from "lucide-react";
 import { Modal } from "./Modal";
 import { Markdown } from "./Markdown";
 import { openExternal } from "../lib/download";
@@ -14,6 +14,11 @@ import type { LauncherUpdateController } from "../lib/useLauncherUpdate";
 interface UpdateDialogProps {
   state: LauncherUpdateController;
 }
+
+const UPDATE_HEADING_ICONS = {
+  更新内容: <Sparkles size={13} strokeWidth={2} />,
+  修复: <Wrench size={13} strokeWidth={2} className="is-fix" />,
+};
 
 export function UpdateDialog({ state }: UpdateDialogProps) {
   const { info, visible, phase, progress, error, mirror, setMirror } = state;
@@ -135,7 +140,10 @@ export function UpdateDialog({ state }: UpdateDialogProps) {
           </span>
         </header>
         <div className="update-notes">
-          <Markdown text={info.notes || "本次更新没有填写更新说明。"} />
+          <Markdown
+            text={info.notes || "本次更新没有填写更新说明。"}
+            headingIcons={UPDATE_HEADING_ICONS}
+          />
         </div>
       </section>
 
