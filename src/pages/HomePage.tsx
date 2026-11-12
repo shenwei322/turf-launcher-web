@@ -57,6 +57,7 @@ export function HomePage({
   const [accountOpen, setAccountOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [stage, setStage] = useState<GameStage | null>(null);
+  const [launchStep, setLaunchStep] = useState(0);
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState("");
   const [blocked, setBlocked] = useState<{ label: string; detail: string } | null>(null);
@@ -186,7 +187,12 @@ export function HomePage({
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void watchGameStage((event) => {
-      if (!disposed) setStage(event);
+      if (!disposed) {
+        setStage(event);
+        const next =
+          { resolve: 4, java: 5, arguments: 6, spawn: 7, ready: 8 }[event.stage] ?? 0;
+        if (next > 0) setLaunchStep(next);
+      }
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -206,6 +212,7 @@ export function HomePage({
     setProgress(0);
     setStatus("");
     setStage(null);
+    setLaunchStep(0);
   };
 
   const waitRepair = async (versionId: string) => {
@@ -236,8 +243,10 @@ export function HomePage({
 
     setLaunching(true);
     launchAbort.current = false;
+    setLaunchStep(0);
     const startedAt = Date.now();
     setChecking(true);
+    setLaunchStep(2);
     setCheckStep("正在检查游戏文件");
     setProgress(0);
     setStatus("正在检查游戏文件");
@@ -251,6 +260,7 @@ export function HomePage({
 
       if (missing.some((item) => item.fixable)) {
         setRepairing(true);
+        setLaunchStep(3);
         setRepairPct(0);
         setRepairNote("正在准备补全");
         await downloadApi.repairVersion(current.id);
@@ -281,10 +291,12 @@ export function HomePage({
       }
 
       setStatus("正在启动游戏");
+      setLaunchStep(4);
 
       const launched = await downloadApi.startGame(current.id);
       setProgress(100);
       setStage({ versionId: current.id, stage: "ready", label: "游戏已启动", progress: 100, error: "" });
+      setLaunchStep(8);
       const wait = Math.max(0, 2000 - (Date.now() - startedAt));
       if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
       if (launchAbort.current) return;
@@ -297,6 +309,7 @@ export function HomePage({
       setRepairing(false);
       setProgress(0);
       setStatus("");
+      setLaunchStep(0);
       const message = error instanceof Error ? error.message : String(error);
       const log = await downloadApi.launchLogTail(120).catch(() => [] as string[]);
       setFailure({ title: "启动失败", message, log });
@@ -307,20 +320,15 @@ export function HomePage({
     ? settings.javaPath.split(/[\\/]/).slice(-2).join("\\")
     : "Java 自动选择";
 
-  const stageId = stage?.stage ?? "";
-  const reached = (ids: string[]) => ids.includes(stageId);
   const launchSteps = [
-    { label: "Java 环境", done: reached(["java", "arguments", "spawn", "ready"]) },
-    { label: "验证账户", done: reached(["arguments", "spawn", "ready"]) },
-    {
-      label: "检查文件完整性",
-      done: !checking && (repairing || Boolean(stageId) || progress > 0),
-    },
-    { label: "补全文件", done: !repairing && !checking && (Boolean(stageId) || progress > 0) },
-    { label: "准备环境", done: reached(["arguments", "spawn", "ready"]) },
-    { label: "解压原生库", done: reached(["spawn", "ready"]) },
-    { label: "构建启动参数", done: reached(["spawn", "ready"]) },
-    { label: "启动游戏", done: reached(["ready"]) },
+    "Java 环境",
+    "验证账户",
+    "检查文件完整性",
+    "补全文件",
+    "准备环境",
+    "解压原生库",
+    "构建启动参数",
+    "启动游戏",
   ];
   const launchPercent = stage?.progress ?? progress;
   const launchStatus = checking
@@ -485,6 +493,7 @@ export function HomePage({
       <LaunchProgressDialog
         open={launching}
         steps={launchSteps}
+        activeStep={launchStep}
         status={launchStatus}
         percent={launchPercent}
         onCancel={cancelLaunch}
