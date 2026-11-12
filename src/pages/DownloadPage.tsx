@@ -33,7 +33,6 @@ import { LoadingState } from "../components/LoadingState";
 import { McVersionIcon } from "../components/McVersionIcon";
 import { Modal } from "../components/Modal";
 import { Select } from "../components/Select";
-import { Toggle } from "../components/Toggle";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { DownloadKind } from "../data";
 import { categoryZh, projectZh } from "../lib/resource-zh";
@@ -477,7 +476,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
   const cancelWait = useRef(false);
   /// 用户手动改过实例名后，切换加载器不再覆盖名称。
   const nameEdited = useRef(false);
-  const [isolated, setIsolated] = useState(true);
   const detailRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -1098,7 +1096,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
 
   const startInstall = async (versionId: string, name: string) => {
     try {
-      await downloadApi.start(versionId, name || undefined, isolated);
+      await downloadApi.start(versionId, name || undefined, settings?.isolated ?? true);
       taskMeta.current.set(name || versionId, {
         title: `安装 ${name || versionId}`,
         category: "原版游戏",
@@ -1132,7 +1130,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     setLoaderVersions([]);
     setLoaderVersion("");
     setInstallDone("");
-    setIsolated(true);
   };
 
   const loadLoaderVersions = async (id: string, gameVersion: string) => {
@@ -1249,7 +1246,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         gameVersion,
         loaderVersion,
         name || undefined,
-        isolated
+        settings?.isolated ?? true
       );
       onToast(`已创建实例：${versionId}`);
       refreshInstalled();
@@ -2512,31 +2509,20 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
 
             <div className="dl-field" data-modal-item>
               <span>模组加载器</span>
-              <div className="dl-loader-grid" role="radiogroup" aria-label="模组加载器">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={loaderKind === "vanilla"}
-                  className={`dl-loader is-vanilla${loaderKind === "vanilla" ? " on" : ""}`}
-                  onClick={() => pickLoader("vanilla")}
-                >
-                  <span className="dl-loader-name">原版</span>
-                  <span className="dl-loader-note">不加载任何 Mod，最稳定的选择</span>
-                </button>
-                {LOADERS.map((loader) => (
-                  <button
-                    key={loader.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={loaderKind === loader.id}
-                    className={`dl-loader${loaderKind === loader.id ? " on" : ""}`}
-                    onClick={() => pickLoader(loader.id)}
-                  >
-                    <span className="dl-loader-name">{loader.label}</span>
-                    <span className="dl-loader-note">{loader.note}</span>
-                  </button>
-                ))}
-              </div>
+              <Select
+                value={loaderKind}
+                options={[
+                  { value: "vanilla", label: "原版（不安装加载器）" },
+                  ...LOADERS.map((loader) => ({
+                    value: loader.id,
+                    label: loader.label,
+                    hint: loader.note,
+                  })),
+                ]}
+                onChange={pickLoader}
+                ariaLabel="模组加载器"
+                triggerClassName="dl-pick-select"
+              />
             </div>
 
             {loaderPick && (
@@ -2570,14 +2556,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                 )}
               </div>
             )}
-
-            <div className="dl-isolate" data-modal-item>
-              <div className="dl-isolate-text">
-                <strong>版本隔离</strong>
-                <span>Mod、存档、资源包使用独立目录，不影响其它实例</span>
-              </div>
-              <Toggle checked={isolated} onChange={setIsolated} label="版本隔离" />
-            </div>
 
             {installDone && (
               <div className="dl-install-done" data-modal-item>
