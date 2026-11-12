@@ -443,6 +443,20 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
 
                 <div className="setting-row">
                   <div className="setting-label">
+                    <strong>版本隔离</strong>
+                    <span>新安装的实例使用独立游戏目录；原版基础文件仍共享</span>
+                  </div>
+                  <div className="setting-control">
+                    <Toggle
+                      checked={settings?.isolated ?? true}
+                      onChange={(next) => void persist({ isolated: next })}
+                      label="版本隔离"
+                    />
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="setting-label">
                     <strong>界面语言</strong>
                   </div>
                   <div className="setting-control">
