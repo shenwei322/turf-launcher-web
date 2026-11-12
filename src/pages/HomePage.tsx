@@ -1,13 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { Play } from "lucide-react";
-import { GrassBlock } from "../components/GrassBlock";
+import { Check, ChevronsUpDown, Megaphone, Play } from "lucide-react";
+import { McVersionIcon } from "../components/McVersionIcon";
+import { Modal } from "../components/Modal";
+import { PixelAvatar } from "../components/PixelAvatar";
 import { Select } from "../components/Select";
-import { LAUNCH_STEPS, loaderLabel, versions as demoVersions, type Loader } from "../data";
+import { loaderLabel, type Account, type Loader } from "../data";
 import {
   downloadApi,
   isDesktop,
   toLoader,
+  watchPreflight,
+  type Announcement,
   type GameStatus,
   type InstalledVersion,
   type LauncherSettings,
@@ -16,6 +20,9 @@ import {
 interface HomePageProps {
   onToast: (message: string) => void;
   onLaunched: (versionId: string, loader: Loader, status: GameStatus) => void;
+  accounts: Account[];
+  activeAccountId: string;
+  onSelectAccount: (id: string) => void;
 }
 
 interface Entry {
@@ -34,23 +41,32 @@ function formatDate(modified: number) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-export function HomePage({ onToast, onLaunched }: HomePageProps) {
-  const [entries, setEntries] = useState<Entry[]>(() =>
-    demoVersions.map((version) => ({
-      id: version.id,
-      loader: version.loader,
-      note: version.note,
-      date: version.date,
-    }))
-  );
+export function HomePage({
+  onToast,
+  onLaunched,
+  accounts,
+  activeAccountId,
+  onSelectAccount,
+}: HomePageProps) {
+  const [entries, setEntries] = useState<Entry[]>([]);
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
-  const [selected, setSelected] = useState(() => keyOf(demoVersions[0].id, demoVersions[0].loader));
+  const [selected, setSelected] = useState("");
+  const [accountOpen, setAccountOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState("");
+  const [blocked, setBlocked] = useState<{ label: string; detail: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkStep, setCheckStep] = useState("");
+  const [repairing, setRepairing] = useState(false);
+  const [repairPct, setRepairPct] = useState(0);
+  const [repairNote, setRepairNote] = useState("");
+  const [notices, setNotices] = useState<Announcement[]>([]);
+  const [failure, setFailure] = useState<{ title: string; message: string; log: string[] } | null>(
+    null
+  );
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const tweenRef = useRef<gsap.core.Tween | null>(null);
   const toastRef = useRef(onToast);
 
   useLayoutEffect(() => {
@@ -58,6 +74,18 @@ export function HomePage({ onToast, onLaunched }: HomePageProps) {
   });
 
   const current = entries.find((entry) => keyOf(entry.id, entry.loader) === selected) ?? entries[0];
+  const activeAccount = accounts.find((account) => account.id === activeAccountId) ?? accounts[0] ?? null;
+
+  // 点击卡片外部时收起账户菜单。
+  useEffect(() => {
+    if (!accountOpen) return;
+    const close = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(".notice-account-wrap")) setAccountOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [accountOpen]);
 
   const options = entries.map((entry) => {
     const label = loaderLabel[entry.loader];
@@ -80,17 +108,51 @@ export function HomePage({ onToast, onLaunched }: HomePageProps) {
         const list: Entry[] = installed.map((version: InstalledVersion) => ({
           id: version.id,
           loader: toLoader(version.loader),
-          note: `${loaderLabel[toLoader(version.loader)]} · 本地`,
+          note: "本地",
           date: formatDate(version.modified),
         }));
-        if (!list.length) return;
         setEntries(list);
-        setSelected(keyOf(list[0].id, list[0].loader));
+        setSelected(list.length ? keyOf(list[0].id, list[0].loader) : "");
       })
       .catch((error) => {
         if (alive) toastRef.current(error instanceof Error ? error.message : String(error));
       });
 
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let alive = true;
+    let dispose: (() => void) | undefined;
+
+    watchPreflight((payload) => {
+      if (alive) setCheckStep(`正在检查：${payload.label}`);
+    })
+      .then((unlisten) => {
+        if (alive) dispose = unlisten;
+        else unlisten();
+      })
+      .catch(() => undefined);
+
+    return () => {
+      alive = false;
+      dispose?.();
+    };
+  }, []);
+
+  // 公告来自自建更新服务，拉取失败时保持空态，不打断首页。
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let alive = true;
+    downloadApi
+      .fetchAnnouncements()
+      .then((items) => {
+        if (alive) setNotices(items);
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
@@ -108,24 +170,29 @@ export function HomePage({ onToast, onLaunched }: HomePageProps) {
         stagger: 0.06,
         ease: "power3.out",
       });
-      gsap.from(".launch-bar", {
-        y: 18,
-        opacity: 0,
-        duration: 0.55,
-        ease: "power3.out",
-        delay: 0.14,
-      });
     }, root);
 
     return () => ctx.revert();
   }, []);
 
-  useLayoutEffect(
-    () => () => {
-      tweenRef.current?.kill();
-    },
-    []
-  );
+  // 启动阶段由后端流水线推送，覆盖检查完成之后的解析/Java/参数/进程四步。
+  const waitRepair = async (versionId: string) => {
+    for (let round = 0; round < 1500; round += 1) {
+      const tasks = await downloadApi.listTasks();
+      const task = tasks.find(
+        (entry) => entry.versionId === versionId && entry.instanceId === versionId
+      );
+      if (task) {
+        const pct = task.totalBytes ? (task.doneBytes / task.totalBytes) * 100 : 0;
+        setRepairPct(pct);
+        setRepairNote(task.message);
+        if (task.phase === "done") return;
+        if (task.phase === "error") throw new Error(task.error || "文件补全失败");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    throw new Error("文件补全超时");
+  };
 
   const handleLaunch = async () => {
     if (launching || !current) return;
@@ -136,35 +203,59 @@ export function HomePage({ onToast, onLaunched }: HomePageProps) {
     }
 
     setLaunching(true);
+    setChecking(true);
+    setCheckStep("正在检查游戏文件");
     setProgress(0);
-    setStatus(LAUNCH_STEPS[0][1]);
-
-    const state = { value: 0 };
-    tweenRef.current = gsap.to(state, {
-      value: 86,
-      duration: 2.4,
-      ease: "power1.out",
-      onUpdate: () => {
-        setProgress(state.value);
-        const step =
-          LAUNCH_STEPS.find(([limit]) => state.value <= limit) ?? LAUNCH_STEPS[LAUNCH_STEPS.length - 1];
-        setStatus(step[1]);
-      },
-    });
+    setStatus("正在检查游戏文件");
+    setBlocked(null);
 
     try {
+      let report = await downloadApi.preflight(current.id);
+      setChecking(false);
+
+      let missing = report.items.filter((item) => item.status === "missing");
+
+      if (missing.some((item) => item.fixable)) {
+        setRepairing(true);
+        setRepairPct(0);
+        setRepairNote("正在准备补全");
+        await downloadApi.repairVersion(current.id);
+        await waitRepair(current.id);
+        setRepairing(false);
+        report = await downloadApi.preflight(current.id);
+        missing = report.items.filter((item) => item.status === "missing");
+      }
+
+      if (!report.canLaunch) {
+        const blocker = missing.find((item) => !item.fixable) ?? missing[0];
+        setLaunching(false);
+        setChecking(false);
+        setRepairing(false);
+        setProgress(0);
+        setStatus("");
+        setBlocked(
+          blocker
+            ? { label: blocker.label, detail: blocker.detail }
+            : { label: "启动前检查未通过", detail: "" }
+        );
+        return;
+      }
+
+      setStatus("正在启动游戏");
+
       const launched = await downloadApi.startGame(current.id);
-      tweenRef.current?.kill();
       setProgress(100);
-      setStatus("游戏已启动");
       setLaunching(false);
       onLaunched(current.id, current.loader, launched);
     } catch (error) {
-      tweenRef.current?.kill();
       setLaunching(false);
+      setChecking(false);
+      setRepairing(false);
       setProgress(0);
       setStatus("");
-      onToast(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      const log = await downloadApi.launchLogTail(120).catch(() => [] as string[]);
+      setFailure({ title: "启动失败", message, log });
     }
   };
 
@@ -180,14 +271,92 @@ export function HomePage({ onToast, onLaunched }: HomePageProps) {
         </div>
       </header>
 
+      <div className="home-top">
+        <div className="home-side">
+          <section className="account-card">
+            <div className="notice-account-wrap">
+              <button
+                type="button"
+                className={`notice-account${accountOpen ? " open" : ""}`}
+                onClick={() => setAccountOpen((value) => !value)}
+                aria-expanded={accountOpen}
+                aria-haspopup="listbox"
+              >
+                <span className="notice-avatar">
+                  <PixelAvatar tone={activeAccount?.tone ?? 0} size={28} />
+                </span>
+                <span className="notice-account-main">
+                  <strong>{activeAccount?.name ?? "Player"}</strong>
+                  <span>{activeAccount?.type ?? "离线账户"}</span>
+                </span>
+                <ChevronsUpDown size={14} className="notice-account-icon" />
+              </button>
+
+              {accountOpen && (
+                <div className="notice-accounts" role="listbox" aria-label="切换账户">
+                  {accounts.map((account) => (
+                    <button
+                      key={account.id}
+                      type="button"
+                      role="option"
+                      aria-selected={account.id === activeAccountId}
+                      className={`notice-account-item${
+                        account.id === activeAccountId ? " on" : ""
+                      }`}
+                      onClick={() => {
+                        setAccountOpen(false);
+                        if (account.id !== activeAccountId) onSelectAccount(account.id);
+                      }}
+                    >
+                      <PixelAvatar tone={account.tone} size={22} />
+                      <span>{account.name}</span>
+                      {account.id === activeAccountId && <Check size={13} />}
+                    </button>
+                  ))}
+                  {accounts.length === 0 && (
+                    <span className="notice-account-empty">暂无账户</span>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="notice-card">
+            <div className="notice-head">
+              <Megaphone size={13} />
+              公告
+            </div>
+            {notices.length > 0 ? (
+              <div className="notice-list">
+                {notices.map((notice) => (
+                  <div className="notice-item" key={notice.id}>
+                    <span className="notice-date">
+                      {notice.pinned ? "置顶" : formatDate(notice.createdAt)}
+                    </span>
+                    <span className="notice-text" title={notice.content || notice.title}>
+                      {notice.title}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="notice-empty">暂无公告</p>
+            )}
+          </section>
+        </div>
+      </div>
+
       <div className="launch-bar card">
         <div className="launch-left">
-          <GrassBlock size={46} />
+          <McVersionIcon size={46} version={selected} />
           <div className="launch-version">
             <Select
               value={selected}
               options={options}
-              onChange={setSelected}
+              onChange={(value) => {
+                setSelected(value);
+                setBlocked(null);
+              }}
               ariaLabel="选择版本"
               placement="top"
               triggerClassName="hero"
@@ -201,17 +370,37 @@ export function HomePage({ onToast, onLaunched }: HomePageProps) {
         <div className="launch-facts">
           {launching || progress > 0 ? (
             <div className="launch-status">
-              <span className="status">{status}</span>
-              <div className="launch-track">
-                <div className="fill" style={{ width: `${progress}%` }} />
+              <span className="status">
+                {repairing ? repairNote : checking ? checkStep || "正在检查游戏文件" : status}
+              </span>
+              <div className={`launch-track${checking && !repairing ? " indeterminate" : ""}`}>
+                <div
+                  className="fill"
+                  style={
+                    checking && !repairing
+                      ? undefined
+                      : { width: `${repairing ? repairPct : progress}%` }
+                  }
+                />
               </div>
-              <span className="launch-pct">{Math.round(progress)}%</span>
+              <span className="launch-pct">
+                {repairing
+                  ? `${Math.round(repairPct)}%`
+                  : checking
+                    ? "检查中"
+                    : `${Math.round(progress)}%`}
+              </span>
+            </div>
+          ) : blocked ? (
+            <div className="launch-status">
+              <span className="status danger" title={blocked.detail}>
+                启动前检查未通过：{blocked.label}
+              </span>
             </div>
           ) : (
             <>
               <span>{settings?.memoryMb ?? 4096} MB 内存</span>
               <span>{javaLabel}</span>
-              <span>{entries.length} 个本地版本</span>
             </>
           )}
         </div>
@@ -226,6 +415,47 @@ export function HomePage({ onToast, onLaunched }: HomePageProps) {
           {launching ? "启动中" : "启动游戏"}
         </button>
       </div>
+
+      <Modal
+        open={failure !== null}
+        title={failure?.title ?? "启动失败"}
+        onClose={() => setFailure(null)}
+        width={640}
+      >
+        {failure && (
+          <>
+            <p className="launch-error-message" data-modal-item>
+              {failure.message}
+            </p>
+            <div className="launch-error-log" data-modal-item>
+              {failure.log.length ? (
+                failure.log.map((line, index) => (
+                  <div className="launch-error-line" key={`${index}-${line}`}>
+                    {line}
+                  </div>
+                ))
+              ) : (
+                <div className="launch-error-line dim">没有可用的启动日志</div>
+              )}
+            </div>
+            <div className="launch-error-actions" data-modal-item>
+              <button
+                type="button"
+                className="btn outline"
+                onClick={() => {
+                  void navigator.clipboard.writeText(failure.log.join("\n"));
+                  onToast("启动日志已复制");
+                }}
+              >
+                复制日志
+              </button>
+              <button type="button" className="btn primary" onClick={() => setFailure(null)}>
+                关闭
+              </button>
+            </div>
+          </>
+        )}
+      </Modal>
     </div>
   );
 }
