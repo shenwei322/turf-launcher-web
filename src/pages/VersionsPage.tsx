@@ -148,6 +148,7 @@ export function VersionsPage({
   const [checking, setChecking] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [stage, setStage] = useState<GameStage | null>(null);
+  const [launchStep, setLaunchStep] = useState(0);
   const [logName, setLogName] = useState("latest.log");
   const [gameDir, setGameDir] = useState("");
   /// 实例列表排序：最近修改 / 名称升序 / 名称降序。
@@ -324,16 +325,19 @@ export function VersionsPage({
     const startedAt = Date.now();
     setLaunching(true);
     setStage(null);
+    setLaunchStep(0);
 
     try {
       const status = await downloadApi.startGame(versionId);
       setStage({ versionId, stage: "ready", label: "游戏已启动", progress: 100, error: "" });
+      setLaunchStep(8);
       const wait = Math.max(0, 1500 - (Date.now() - startedAt));
       if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
       setLaunching(false);
       onLaunched(versionId, model, status);
     } catch (error) {
       setStage(null);
+      setLaunchStep(0);
       setLaunching(false);
       onToast(errorText(error));
     }
@@ -344,7 +348,12 @@ export function VersionsPage({
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void watchGameStage((event) => {
-      if (!disposed) setStage(event);
+      if (!disposed) {
+        setStage(event);
+        const next =
+          { resolve: 2, java: 3, arguments: 5, spawn: 6, ready: 8 }[event.stage] ?? 0;
+        if (next > 0) setLaunchStep(next);
+      }
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -358,6 +367,7 @@ export function VersionsPage({
   const cancelLaunch = () => {
     setLaunching(false);
     setStage(null);
+    setLaunchStep(0);
     onToast("已取消等待，游戏如果已开始启动会继续运行");
   };
 
@@ -1363,17 +1373,15 @@ export function VersionsPage({
     );
   }
 
-  const stageId = stage?.stage ?? "";
-  const reached = (ids: string[]) => ids.includes(stageId);
   const launchSteps = [
-    { label: "Java 环境", done: reached(["java", "arguments", "spawn", "ready"]) },
-    { label: "验证账户", done: reached(["arguments", "spawn", "ready"]) },
-    { label: "检查文件完整性", done: reached(["java", "arguments", "spawn", "ready"]) },
-    { label: "补全文件", done: Boolean(stageId) },
-    { label: "准备环境", done: reached(["arguments", "spawn", "ready"]) },
-    { label: "解压原生库", done: reached(["spawn", "ready"]) },
-    { label: "构建启动参数", done: reached(["spawn", "ready"]) },
-    { label: "启动游戏", done: reached(["ready"]) },
+    "Java 环境",
+    "验证账户",
+    "检查文件完整性",
+    "补全文件",
+    "准备环境",
+    "解压原生库",
+    "构建启动参数",
+    "启动游戏",
   ];
   const launchPercent = stage?.progress ?? 0;
   const launchStatus = stage?.label || "正在启动…";
@@ -1609,6 +1617,7 @@ export function VersionsPage({
       <LaunchProgressDialog
         open={launching}
         steps={launchSteps}
+        activeStep={launchStep}
         status={launchStatus}
         percent={launchPercent}
         onCancel={cancelLaunch}
