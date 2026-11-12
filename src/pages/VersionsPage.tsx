@@ -412,17 +412,6 @@ export function VersionsPage({
     void runLaunch(currentId, loader);
   };
 
-  const toggleIsolation = async (next: boolean) => {
-    if (!currentId) return;
-    try {
-      await downloadApi.setInstanceIsolated(currentId, next);
-      await refreshResources();
-      onToast(next ? "已开启版本隔离，下次启动生效" : "已关闭版本隔离，下次启动生效");
-    } catch (error) {
-      onToast(errorText(error));
-    }
-  };
-
   const versionPath = (id: string) =>
     `${gameDir.replace(/[\\/]+$/, "")}\\versions\\${id}`;
 
@@ -963,23 +952,6 @@ export function VersionsPage({
               </div>
             </div>
 
-            <div className="inst-settings-group">
-              <div className="inst-settings-title">版本隔离</div>
-              <div className="inst-isolate-row">
-                <div className="inst-isolate-text">
-                  <strong>使用独立游戏目录</strong>
-                  <span>
-                    开启后 Mod、存档、资源包只属于当前实例，不会和全局目录混用；下次启动生效
-                  </span>
-                </div>
-                <Toggle
-                  checked={overview?.isolated ?? false}
-                  onChange={(next) => void toggleIsolation(next)}
-                  label="版本隔离"
-                />
-              </div>
-            </div>
-
             <p className="setting-note">
               全局内存与 Java 在「设置」中统一配置；账户在「账户管理」里切换；资源启用状态直接写入文件扩展名。
             </p>
@@ -1034,10 +1006,6 @@ export function VersionsPage({
                 <div className="inst-fact">
                   <span>客户端文件</span>
                   <strong>{overview?.hasJar ? "已存在" : "缺失"}</strong>
-                </div>
-                <div className="inst-fact">
-                  <span>版本隔离</span>
-                  <strong>{overview?.isolated ? "已开启" : "未开启"}</strong>
                 </div>
               </div>
             </section>
