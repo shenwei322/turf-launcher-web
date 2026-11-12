@@ -1,7 +1,7 @@
 import type { PageId } from "../types";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { Coffee, FileText, FolderOpen, Globe, Info, Monitor, RefreshCw } from "lucide-react";
+import { Coffee, FileText, FolderOpen, Globe, Info, Monitor, RefreshCw, Settings } from "lucide-react";
 import { BackLink } from "../components/BackLink";
 import { JavaRuntimePanel } from "../components/JavaRuntimePanel";
 import { Segmented } from "../components/Segmented";
@@ -391,7 +391,10 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
       <header className="page-head">
         <div>
           <BackLink onBack={onBack} />
-          <h1 className="page-title">设置</h1>
+          <h1 className="page-title">
+            <Settings className="page-title-icon" size={22} />
+            设置
+          </h1>
         </div>
         <div className="head-actions">
           <button
