@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { ArrowDownToLine, RefreshCw, ShieldAlert } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowRight, ExternalLink, RefreshCw, ShieldAlert } from "lucide-react";
 import { Modal } from "./Modal";
 import { Markdown } from "./Markdown";
+import { openExternal } from "../lib/download";
 import {
   formatBytes,
   formatDateTime,
@@ -73,43 +74,43 @@ export function UpdateDialog({ state }: UpdateDialogProps) {
       : error
         ? "更新失败"
         : progress?.message || "正在下载更新";
+  const channelLabel = info.channel === "beta" ? "Beta 版" : "稳定版";
 
   return (
     <Modal
       open={visible}
       title={info.force ? "强制更新" : "发现新版本"}
       onClose={state.close}
-      width={620}
+      width={560}
       className="update-modal"
       closable={closable}
     >
-      <div className="update-hero" data-modal-item>
-        <div className="update-hero-main">
-          <span className={`update-badge${info.force ? " force" : ""}`}>
-            {info.force ? "强制更新" : "新版本可用"}
-          </span>
-          <div className="update-version">
-            <strong>v{info.version}</strong>
-            <span>当前 v{info.current}</span>
-          </div>
-          <div className="update-meta">
-            {info.publishedAt > 0 && <span>{formatDateTime(info.publishedAt)} 发布</span>}
-            {info.download.size > 0 && <span>安装包 {formatBytes(info.download.size)}</span>}
-            {info.packageType === "installer" && <span>安装器更新</span>}
-            {mirrors.length > 0 && <span>{mirrors.length} 个备用节点</span>}
-          </div>
+      <div className="update-version-row" data-modal-item>
+        <div className="update-version-path">
+          <span>v{info.current}</span>
+          <ArrowRight size={14} />
+          <strong>v{info.version}</strong>
         </div>
-        <div className="update-hero-icon" aria-hidden="true">
-          <ArrowDownToLine size={22} strokeWidth={1.7} />
-        </div>
+        {info.releaseUrl ? (
+          <button
+            type="button"
+            className="update-release-link"
+            onClick={() => openExternal(info.releaseUrl)}
+          >
+            查看发布页
+            <ExternalLink size={12} />
+          </button>
+        ) : null}
       </div>
 
-      {info.force && (
-        <div className="update-force-note" data-modal-item>
-          <ShieldAlert size={15} />
-          <span>管理员已将该版本设置为强制更新，完成更新前无法跳过。更新会自动替换启动器并重启。</span>
-        </div>
-      )}
+      <div className={`update-channel-note${info.force ? " is-force" : ""}`} data-modal-item>
+        {info.force ? <ShieldAlert size={15} /> : <ArrowLeftRight size={15} />}
+        <span>
+          {info.force
+            ? "管理员已将该版本设置为强制更新，完成更新前无法跳过。"
+            : `${channelLabel}通道更新。更新后将按该通道接收后续版本。`}
+        </span>
+      </div>
 
       {info.coverImage && !coverFailed ? (
         <div className="update-cover" data-modal-item>
@@ -121,9 +122,22 @@ export function UpdateDialog({ state }: UpdateDialogProps) {
         </div>
       ) : null}
 
-      <div className="update-notes" data-modal-item>
-        <Markdown text={info.notes || "本次更新没有填写更新说明。"} />
-      </div>
+      <section className="update-notes-card" data-modal-item>
+        <header className="update-notes-head">
+          <div className="update-notes-title">
+            <strong>Turf Launcher v{info.version}</strong>
+            <span className={`update-channel-badge${info.channel === "beta" ? " beta" : ""}`}>
+              {channelLabel}
+            </span>
+          </div>
+          <span className="update-notes-date">
+            {info.publishedAt > 0 ? formatDateTime(info.publishedAt) : ""}
+          </span>
+        </header>
+        <div className="update-notes">
+          <Markdown text={info.notes || "本次更新没有填写更新说明。"} />
+        </div>
+      </section>
 
       {mirrors.length > 0 && !downloading && !finishing && (
         <div className="update-mirrors" data-modal-item>
@@ -154,7 +168,7 @@ export function UpdateDialog({ state }: UpdateDialogProps) {
         <div className="update-progress" ref={progressRef}>
           <div className="update-progress-head">
             <span className="update-progress-label">
-              {finishing && <RefreshCw size={13} className="spin" />}
+              {(finishing || phase === "verifying") && <RefreshCw size={13} className="spin" />}
               {phaseLabel}
             </span>
             <span className="update-progress-pct">{percentLabel}</span>
@@ -178,47 +192,51 @@ export function UpdateDialog({ state }: UpdateDialogProps) {
         </div>
       )}
 
-      <div className="update-actions" data-modal-item>
+      <footer className="update-actions" data-modal-item>
         <div className="update-actions-note">
           {phase === "installing" || phase === "ready"
             ? "启动器即将自动退出并重新启动"
             : info.force
               ? "强制更新不可跳过"
-              : "跳过只对当前版本生效，更高版本仍会提示"}
+              : info.download.size > 0
+                ? `安装包 ${formatBytes(info.download.size)}`
+                : ""}
         </div>
 
-        {downloading ? (
-          <button type="button" className="btn outline" onClick={state.cancel}>
-            取消下载
-          </button>
-        ) : finishing ? (
-          <span className="update-finish-hint">正在重启…</span>
-        ) : (
-          <>
-            {!info.force && (
-              <button type="button" className="btn plain" onClick={state.skip}>
-                跳过此版本
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!canDownload}
-              onClick={state.start}
-            >
-              {phase === "error" ? (
-                <>
-                  <RefreshCw size={14} /> 重新下载
-                </>
-              ) : (
-                <>
-                  <ArrowDownToLine size={14} /> 立即更新
-                </>
-              )}
+        <div className="update-actions-buttons">
+          {downloading ? (
+            <button type="button" className="btn outline" onClick={state.cancel}>
+              取消下载
             </button>
-          </>
-        )}
-      </div>
+          ) : finishing ? (
+            <span className="update-finish-hint">正在重启…</span>
+          ) : (
+            <>
+              {!info.force && (
+                <button type="button" className="btn" onClick={state.skip}>
+                  下次再说
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn primary update-start"
+                disabled={!canDownload}
+                onClick={state.start}
+              >
+                {phase === "error" ? (
+                  <>
+                    <RefreshCw size={14} /> 重新下载
+                  </>
+                ) : (
+                  <>
+                    <ArrowDownToLine size={14} /> 立即更新
+                  </>
+                )}
+              </button>
+            </>
+          )}
+        </div>
+      </footer>
 
       {!canDownload && <div className="update-missing">后台没有配置下载地址，暂时只能跳过该版本。</div>}
     </Modal>
