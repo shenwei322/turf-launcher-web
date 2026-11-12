@@ -793,17 +793,6 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
 
               <div className="setting-row">
                 <div className="setting-label">
-                  <strong>更新服务地址</strong>
-                  <span>更新入口固定为正式服务，客户端不提供修改入口</span>
-                </div>
-                <div className="setting-control">
-                  <span className="badge accent">固定</span>
-                  <span className="path">https://api.shenv.top</span>
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-label">
                   <strong>配置目录</strong>
                   <span>{layout?.configDir || "读取中"}</span>
                 </div>
