@@ -1,28 +1,43 @@
+import { useEffect, useState } from "react";
 import { Check, LoaderCircle } from "lucide-react";
 import { Modal } from "./Modal";
 
-export interface LaunchStep {
-  label: string;
-  done: boolean;
-}
-
 interface LaunchProgressDialogProps {
   open: boolean;
-  steps: LaunchStep[];
+  steps: string[];
+  activeStep: number;
   status: string;
   percent: number;
   onCancel: () => void;
 }
 
-/// 启动进度弹窗：步骤完成态由调用方推导，组件只负责展示。
+/// 启动进度弹窗：按 activeStep 逐个显示完成，避免多个步骤同一帧全部打勾。
 export function LaunchProgressDialog({
   open,
   steps,
+  activeStep,
   status,
   percent,
   onCancel,
 }: LaunchProgressDialogProps) {
-  const active = steps.findIndex((step) => !step.done);
+  const [displayStep, setDisplayStep] = useState(activeStep);
+
+  useEffect(() => {
+    if (activeStep <= displayStep) {
+      setDisplayStep(activeStep);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDisplayStep((current) => Math.min(current + 1, activeStep));
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [activeStep, displayStep]);
+
+  useEffect(() => {
+    if (open) setDisplayStep(0);
+  }, [open]);
+
+  const active = displayStep < steps.length ? displayStep : -1;
 
   return (
     <Modal
@@ -34,19 +49,19 @@ export function LaunchProgressDialog({
     >
       <div className="launch-progress-dialog">
         <div className="launch-progress-steps">
-          {steps.map((step, index) => (
+          {steps.map((label, index) => (
             <div
-              className={`launch-progress-step${step.done ? " done" : index === active ? " active" : ""}`}
-              key={step.label}
+              className={`launch-progress-step${index < displayStep ? " done" : index === active ? " active" : ""}`}
+              key={label}
             >
               <span className="launch-progress-dot">
-                {step.done ? (
+                {index < displayStep ? (
                   <Check size={11} strokeWidth={3} />
                 ) : index === active ? (
                   <LoaderCircle size={12} className="spin" />
                 ) : null}
               </span>
-              <span>{step.label}</span>
+              <span>{label}</span>
             </div>
           ))}
         </div>
