@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import { Check, ChevronsUpDown, Megaphone, Play } from "lucide-react";
+import { LaunchProgressDialog } from "../components/LaunchProgressDialog";
 import { McVersionIcon } from "../components/McVersionIcon";
 import { Modal } from "../components/Modal";
 import { PixelAvatar } from "../components/PixelAvatar";
@@ -10,8 +11,10 @@ import {
   downloadApi,
   isDesktop,
   toLoader,
+  watchGameStage,
   watchPreflight,
   type Announcement,
+  type GameStage,
   type GameStatus,
   type InstalledVersion,
   type LauncherSettings,
@@ -53,6 +56,7 @@ export function HomePage({
   const [selected, setSelected] = useState("");
   const [accountOpen, setAccountOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
+  const [stage, setStage] = useState<GameStage | null>(null);
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState("");
   const [blocked, setBlocked] = useState<{ label: string; detail: string } | null>(null);
@@ -68,6 +72,7 @@ export function HomePage({
 
   const rootRef = useRef<HTMLDivElement>(null);
   const toastRef = useRef(onToast);
+  const launchAbort = useRef(false);
 
   useLayoutEffect(() => {
     toastRef.current = onToast;
@@ -176,6 +181,33 @@ export function HomePage({
   }, []);
 
   // 启动阶段由后端流水线推送，覆盖检查完成之后的解析/Java/参数/进程四步。
+  useEffect(() => {
+    if (!launching) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void watchGameStage((event) => {
+      if (!disposed) setStage(event);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      setStage(null);
+    };
+  }, [launching]);
+
+  const cancelLaunch = () => {
+    launchAbort.current = true;
+    setLaunching(false);
+    setChecking(false);
+    setRepairing(false);
+    setProgress(0);
+    setStatus("");
+    setStage(null);
+  };
+
   const waitRepair = async (versionId: string) => {
     for (let round = 0; round < 1500; round += 1) {
       const tasks = await downloadApi.listTasks();
@@ -203,6 +235,7 @@ export function HomePage({
     }
 
     setLaunching(true);
+    launchAbort.current = false;
     setChecking(true);
     setCheckStep("正在检查游戏文件");
     setProgress(0);
@@ -241,14 +274,21 @@ export function HomePage({
         return;
       }
 
+      if (launchAbort.current) {
+        setLaunching(false);
+        return;
+      }
+
       setStatus("正在启动游戏");
 
       const launched = await downloadApi.startGame(current.id);
       setProgress(100);
+      setStage({ versionId: current.id, stage: "ready", label: "游戏已启动", progress: 100, error: "" });
       setLaunching(false);
       onLaunched(current.id, current.loader, launched);
     } catch (error) {
       setLaunching(false);
+      setStage(null);
       setChecking(false);
       setRepairing(false);
       setProgress(0);
@@ -262,6 +302,28 @@ export function HomePage({
   const javaLabel = settings?.javaPath?.trim()
     ? settings.javaPath.split(/[\\/]/).slice(-2).join("\\")
     : "Java 自动选择";
+
+  const stageId = stage?.stage ?? "";
+  const reached = (ids: string[]) => ids.includes(stageId);
+  const launchSteps = [
+    { label: "Java 环境", done: reached(["java", "arguments", "spawn", "ready"]) },
+    { label: "验证账户", done: reached(["arguments", "spawn", "ready"]) },
+    {
+      label: "检查文件完整性",
+      done: !checking && (repairing || Boolean(stageId) || progress > 0),
+    },
+    { label: "补全文件", done: !repairing && !checking && (Boolean(stageId) || progress > 0) },
+    { label: "准备环境", done: reached(["arguments", "spawn", "ready"]) },
+    { label: "解压原生库", done: reached(["spawn", "ready"]) },
+    { label: "构建启动参数", done: reached(["spawn", "ready"]) },
+    { label: "启动游戏", done: reached(["ready"]) },
+  ];
+  const launchPercent = stage?.progress ?? progress;
+  const launchStatus = checking
+    ? checkStep || "正在检查游戏文件"
+    : repairing
+      ? repairNote
+      : stage?.label || status || "正在启动…";
 
   return (
     <div className="page" ref={rootRef}>
@@ -415,6 +477,14 @@ export function HomePage({
           {launching ? "启动中" : "启动游戏"}
         </button>
       </div>
+
+      <LaunchProgressDialog
+        open={launching}
+        steps={launchSteps}
+        status={launchStatus}
+        percent={launchPercent}
+        onCancel={cancelLaunch}
+      />
 
       <Modal
         open={failure !== null}
