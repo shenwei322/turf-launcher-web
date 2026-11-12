@@ -5921,3 +5921,167 @@
   max-height: 200px;
   object-fit: cover;
 }
+
+/* 更新弹窗：参考通道切换弹窗的紧凑信息布局 */
+.update-modal {
+  background: #f4f5f7;
+  border: 1px solid rgba(16, 24, 40, 0.12);
+  box-shadow: 0 30px 70px -30px rgba(16, 24, 40, 0.45);
+  backdrop-filter: none;
+}
+
+.update-modal .modal-head {
+  padding: 15px 18px 10px;
+}
+
+.update-modal .modal-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.update-modal .modal-body {
+  padding: 0 18px 16px;
+}
+
+.update-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid rgba(16, 24, 40, 0.08);
+}
+
+.update-version-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-version-path svg {
+  color: var(--dim);
+}
+
+.update-version-path strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.update-release-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.update-release-link:hover {
+  text-decoration: underline;
+}
+
+.update-channel-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #e9ebef;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.update-channel-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.update-channel-note.is-force {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.update-notes-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.update-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.update-notes-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.update-notes-title strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.update-channel-badge {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.update-channel-badge.beta {
+  background: #edf0f4;
+  color: var(--muted);
+}
+
+.update-notes-date {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+
+.update-notes-card .update-notes {
+  max-height: 210px;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.update-actions {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(16, 24, 40, 0.08);
+}
+
+.update-actions-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.update-start {
+  min-width: 104px;
+  justify-content: center;
+}
