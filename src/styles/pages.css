@@ -6311,3 +6311,159 @@
   color: var(--dim);
   font-size: 11.5px;
 }
+
+/* 下载任务卡片：步骤清单 + 右侧速度曲线 */
+.task-card {
+  gap: 9px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: none;
+}
+
+.task-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+
+.task-card-title strong {
+  font-size: 13.5px;
+}
+
+.task-card-sub {
+  gap: 12px;
+  font-size: 11px;
+}
+
+.task-card-actions {
+  gap: 6px;
+}
+
+.task-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+}
+
+.task-track {
+  height: 6px;
+  margin-top: 2px;
+}
+
+.task-card-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 190px;
+  gap: 22px;
+  padding-top: 2px;
+}
+
+.task-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.task-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.task-step.done {
+  color: var(--muted);
+}
+
+.task-step.active {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.task-step-dot {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--line-strong);
+}
+
+.task-step.done .task-step-dot,
+.task-step.active .task-step-dot {
+  color: var(--accent);
+}
+
+.task-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+
+.task-spark {
+  width: 100%;
+  height: 42px;
+  color: var(--accent);
+  opacity: 0.9;
+}
+
+.task-speed-value,
+.task-step-percent {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-step-percent {
+  margin-top: 1px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.task-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 3px;
+  color: var(--dim);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-card-footer span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .task-card-detail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .task-side {
+    align-items: flex-start;
+  }
+
+  .task-spark {
+    width: 140px;
+    height: 34px;
+  }
+}
+
+.task-card {
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+}
+
+.task-spark {
+  overflow: visible;
+}
