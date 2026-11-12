@@ -236,6 +236,7 @@ export function HomePage({
 
     setLaunching(true);
     launchAbort.current = false;
+    const startedAt = Date.now();
     setChecking(true);
     setCheckStep("正在检查游戏文件");
     setProgress(0);
@@ -284,6 +285,9 @@ export function HomePage({
       const launched = await downloadApi.startGame(current.id);
       setProgress(100);
       setStage({ versionId: current.id, stage: "ready", label: "游戏已启动", progress: 100, error: "" });
+      const wait = Math.max(0, 2000 - (Date.now() - startedAt));
+      if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
+      if (launchAbort.current) return;
       setLaunching(false);
       onLaunched(current.id, current.loader, launched);
     } catch (error) {
