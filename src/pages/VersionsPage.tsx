@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Modal } from "../components/Modal";
+import { LaunchProgressDialog } from "../components/LaunchProgressDialog";
 import { Select } from "../components/Select";
 import type { ModpackPreview, TaskProgress } from "../lib/download";
 import type { PageId } from "../types";
@@ -40,6 +41,8 @@ import {
   isDesktop,
   toLoader,
   watchGameLog,
+  watchGameStage,
+  type GameStage,
   type GameStatus,
   type InstanceOverview,
   type InstanceResources,
@@ -144,6 +147,7 @@ export function VersionsPage({
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
   const [launching, setLaunching] = useState(false);
+  const [stage, setStage] = useState<GameStage | null>(null);
   const [logName, setLogName] = useState("latest.log");
   const [gameDir, setGameDir] = useState("");
   /// 实例列表排序：最近修改 / 名称升序 / 名称降序。
@@ -314,19 +318,44 @@ export function VersionsPage({
     downloadApi.openPath(path).catch((error) => onToast(errorText(error)));
   };
 
-  /// 启动流程：等待后端返回进程信息后直接进入运行页。
+  /// 启动流程：弹窗展示后端阶段，进程创建后直接进入运行页。
   const runLaunch = async (versionId: string, model: Loader) => {
     if (!versionId || launching) return;
     setLaunching(true);
+    setStage(null);
 
     try {
       const status = await downloadApi.startGame(versionId);
+      setStage({ versionId, stage: "ready", label: "游戏已启动", progress: 100, error: "" });
       setLaunching(false);
       onLaunched(versionId, model, status);
     } catch (error) {
+      setStage(null);
       setLaunching(false);
       onToast(errorText(error));
     }
+  };
+
+  useEffect(() => {
+    if (!launching) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void watchGameStage((event) => {
+      if (!disposed) setStage(event);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [launching]);
+
+  const cancelLaunch = () => {
+    setLaunching(false);
+    setStage(null);
+    onToast("已取消等待，游戏如果已开始启动会继续运行");
   };
 
   useEffect(() => {
@@ -1331,6 +1360,21 @@ export function VersionsPage({
     );
   }
 
+  const stageId = stage?.stage ?? "";
+  const reached = (ids: string[]) => ids.includes(stageId);
+  const launchSteps = [
+    { label: "Java 环境", done: reached(["java", "arguments", "spawn", "ready"]) },
+    { label: "验证账户", done: reached(["arguments", "spawn", "ready"]) },
+    { label: "检查文件完整性", done: reached(["java", "arguments", "spawn", "ready"]) },
+    { label: "补全文件", done: Boolean(stageId) },
+    { label: "准备环境", done: reached(["arguments", "spawn", "ready"]) },
+    { label: "解压原生库", done: reached(["spawn", "ready"]) },
+    { label: "构建启动参数", done: reached(["spawn", "ready"]) },
+    { label: "启动游戏", done: reached(["ready"]) },
+  ];
+  const launchPercent = stage?.progress ?? 0;
+  const launchStatus = stage?.label || "正在启动…";
+
   return (
     <div className="page" ref={rootRef}>
       <header className="page-head">
@@ -1558,6 +1602,14 @@ export function VersionsPage({
 
       {importDialog}
       {confirmDialog}
+
+      <LaunchProgressDialog
+        open={launching}
+        steps={launchSteps}
+        status={launchStatus}
+        percent={launchPercent}
+        onCancel={cancelLaunch}
+      />
     </div>
   );
 }
