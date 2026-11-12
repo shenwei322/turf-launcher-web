@@ -40,6 +40,8 @@ pub struct Settings {
     pub proxy_url: String,
     /// CurseForge 官方 API 需要 key，留空时资源搜索只走 Modrinth。
     pub curseforge_api_key: String,
+    /// 新安装实例是否使用独立游戏目录，安装入口不再单独询问。
+    pub isolated: bool,
     /// 自建更新服务的根地址，例如 http://192.168.184.100:8090。
     pub update_url: String,
 }
@@ -67,6 +69,7 @@ impl Default for Settings {
             proxy_mode: "auto".to_owned(),
             proxy_url: String::new(),
             curseforge_api_key: String::new(),
+            isolated: true,
             update_url: DEFAULT_UPDATE_URL.to_owned(),
         }
     }
