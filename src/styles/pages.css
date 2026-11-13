@@ -6467,3 +6467,17 @@
 .task-spark {
   overflow: visible;
 }
+
+.task-icon.has-image {
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.task-icon-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  object-fit: cover;
+  display: block;
+}
