@@ -1102,6 +1102,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         category: "原版游戏",
         gameVersion: versionId,
         createdAt: Date.now(),
+        iconUrl: "",
       });
       onToast(`已加入下载队列：${name || versionId}`);
       flyToTasks();
@@ -1500,6 +1501,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         category: KIND_CATEGORY[kind],
         gameVersion: gameVersion.trim(),
         createdAt: Date.now(),
+        iconUrl: downloadTarget.iconUrl,
       });
       onToast(`已加入下载队列：${zhOf(downloadTarget)?.zh ?? downloadTarget.title}`);
       closeDownloadTarget();
