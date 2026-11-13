@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import gsap from "gsap";
-import { AnimatedIcon } from "../components/AnimatedIcon";
 import {
   ArrowUp,
   BookOpen,
@@ -11,6 +10,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   Database,
+  Download,
   ExternalLink,
   Globe,
   Heart,
@@ -1952,7 +1952,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                         </span>
                         {project.source !== "mcmod" && (
                           <span className="dl-card-item">
-                            <AnimatedIcon name="download" size={12} />
+                            <Download size={12} />
                             {formatCount(project.downloads)}
                           </span>
                         )}
@@ -2018,7 +2018,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                             `${percent}%`
                           ) : (
                             <>
-                              <AnimatedIcon name="download" size={14} />
+                              <Download size={14} />
                               下载
                             </>
                           )}
@@ -2333,7 +2333,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                     void openDownloadTarget(detailProject, version);
                   }}
                 >
-                  <AnimatedIcon name="download" size={15} />
+                  <Download size={15} />
                   下载到文件夹
                 </button>
               )}
@@ -2448,7 +2448,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                 onClick={() => void confirmDownload()}
                 disabled={!targetFile || !targetDir || targetLoading}
               >
-                <AnimatedIcon name="download" size={15} />
+                <Download size={15} />
                 开始下载
               </button>
             </div>
@@ -2637,7 +2637,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                   </>
                 ) : (
                   <>
-                    <AnimatedIcon name="download" size={15} />
+                    <Download size={15} />
                     下载并安装
                   </>
                 )}
