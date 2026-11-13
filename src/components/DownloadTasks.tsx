@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { McVersionIcon } from "./McVersionIcon";
 import {
   Box,
   CheckCircle,
@@ -27,6 +28,7 @@ export interface TaskMeta {
   category: string;
   gameVersion: string;
   createdAt: number;
+  iconUrl?: string;
 }
 
 const PHASE_LABEL: Record<TaskPhase, string> = {
@@ -96,6 +98,7 @@ function fallbackMeta(task: TaskProgress): TaskMeta {
     category: looksLikeVersion ? "原版游戏" : "其他",
     gameVersion: looksLikeVersion ? task.versionId : "",
     createdAt: 0,
+    iconUrl: "",
   };
 }
 
@@ -136,6 +139,7 @@ interface TaskCardProps {
 }
 
 function TaskCard({ task, meta, Icon, onPause, onResume, onCancel }: TaskCardProps) {
+  const [iconFailed, setIconFailed] = useState(false);
   const percent =
     task.phase === "done"
       ? 100
@@ -171,8 +175,19 @@ function TaskCard({ task, meta, Icon, onPause, onResume, onCancel }: TaskCardPro
   return (
     <article className={`task-card phase-${task.phase}`}>
       <div className="task-card-head">
-        <span className={`task-icon ${task.phase}`}>
-          <Icon size={18} strokeWidth={1.7} />
+        <span className={`task-icon ${task.phase}${meta.iconUrl ? " has-image" : ""}`}>
+          {meta.iconUrl && !iconFailed ? (
+            <img
+              src={meta.iconUrl}
+              alt=""
+              className="task-icon-img"
+              onError={() => setIconFailed(true)}
+            />
+          ) : meta.category === "原版游戏" && meta.gameVersion ? (
+            <McVersionIcon size={28} version={meta.gameVersion} />
+          ) : (
+            <Icon size={18} strokeWidth={1.7} />
+          )}
         </span>
 
         <div className="task-card-main">
