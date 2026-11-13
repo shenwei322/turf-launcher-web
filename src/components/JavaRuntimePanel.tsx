@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import {
   Coffee,
+  Download,
   FolderOpen,
   Plus,
   RefreshCw,
@@ -11,7 +12,6 @@ import {
   TriangleAlert,
   Zap,
 } from "lucide-react";
-import { AnimatedIcon } from "./AnimatedIcon";
 import { Modal } from "./Modal";
 import { Segmented } from "./Segmented";
 import { Select } from "./Select";
@@ -250,7 +250,7 @@ export function JavaRuntimePanel({ onToast }: JavaRuntimePanelProps) {
             手动添加
           </button>
           <button type="button" className="btn outline" onClick={downloadJava}>
-            <AnimatedIcon name="download" size={15} />
+            <Download size={15} />
             安装 Java
           </button>
           <button

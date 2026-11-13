@@ -16,6 +16,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  Play,
   RefreshCw,
   Search,
   Settings2,
@@ -23,7 +24,6 @@ import {
   Zap,
 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { AnimatedIcon } from "../components/AnimatedIcon";
 import { Modal } from "../components/Modal";
 import { LaunchProgressDialog } from "../components/LaunchProgressDialog";
 import { Select } from "../components/Select";
@@ -1064,7 +1064,7 @@ export function VersionsPage({
                   disabled={launching}
                   onClick={launch}
                 >
-  <AnimatedIcon name="playPause" size={14} />
+                  <Play size={14} />
                   启动游戏
                 </button>
                 <button type="button" className="btn outline" onClick={() => goTab("settings")}>
@@ -1323,7 +1323,7 @@ export function VersionsPage({
               disabled={launching}
               onClick={launch}
             >
-              <AnimatedIcon name="playPause" size={15} />
+              <Play size={15} />
               {launching ? "正在启动" : "启动游戏"}
             </button>
             <button
@@ -1514,7 +1514,7 @@ export function VersionsPage({
                     launchEntry(entry);
                   }}
                 >
-                  <AnimatedIcon name="playPause" size={13} />
+                  <Play size={13} fill="currentColor" />
                 </span>
               </span>
             </button>
@@ -1550,7 +1550,7 @@ export function VersionsPage({
                   launchEntry(entry);
                 }}
               >
-                <AnimatedIcon name="playPause" size={13} />
+                <Play size={13} fill="currentColor" />
               </span>
               <ChevronRight size={15} className="inst-row-go" />
             </button>
@@ -1581,7 +1581,7 @@ export function VersionsPage({
                 launchEntry(entry);
               }}
             >
-              <AnimatedIcon name="playPause" size={14} />
+              <Play size={14} />
               启动游戏
             </button>
             <button

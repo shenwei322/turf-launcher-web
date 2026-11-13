@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
-import { Check, ChevronsUpDown, Megaphone } from "lucide-react";
-import { AnimatedIcon } from "../components/AnimatedIcon";
+import { Check, ChevronsUpDown, Megaphone, Play } from "lucide-react";
 import { LaunchProgressDialog } from "../components/LaunchProgressDialog";
 import { McVersionIcon } from "../components/McVersionIcon";
 import { Modal } from "../components/Modal";
@@ -486,7 +485,7 @@ export function HomePage({
           disabled={launching || !current}
           onClick={handleLaunch}
         >
-          <AnimatedIcon name="playPause" size={14} />
+          <Play size={14} fill="currentColor" />
           {launching ? "启动中" : "启动游戏"}
         </button>
       </div>
