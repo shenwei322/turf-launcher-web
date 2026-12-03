@@ -5,6 +5,9 @@ use serde_json::Value;
 
 use crate::{download, java, mirror::Mirror, settings::Settings};
 
+mod processors;
+mod profile;
+
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

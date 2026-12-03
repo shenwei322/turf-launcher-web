@@ -1512,8 +1512,19 @@ pub async fn fetch_bytes(
     Err(last_error)
 }
 
+/// 同步补全计划无法直接 await；由调用方提供一个"当场取回资源索引"的同步函数。
+type IndexFetcher<'a> = &'a (dyn Fn(&str, &Path) -> Result<(), String> + Sync);
+
 /// 按已安装的版本 JSON 推导补全计划：不请求版本清单，继承链由 version 合并。
 pub fn plan_from_local(game_dir: &Path, version_id: &str) -> Result<Plan, String> {
+    plan_from_local_with(game_dir, version_id, None)
+}
+
+pub fn plan_from_local_with(
+    game_dir: &Path,
+    version_id: &str,
+    fetch_index: Option<IndexFetcher<'_>>,
+) -> Result<Plan, String> {
     let manifest = crate::version::manifest::read(game_dir, version_id)?;
     let (json, jar_id) = (manifest.json, manifest.jar_id);
     let version_dir = game_dir.join("versions").join(version_id);
@@ -1567,49 +1578,24 @@ pub fn plan_from_local(game_dir: &Path, version_id: &str) -> Result<Plan, String
         let official = string_at(asset_index, "url");
         let index_path = assets_dir.join("indexes").join(format!("{index_id}.json"));
 
-        let index = std::fs::read(&index_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let read_index = || {
+            std::fs::read(&index_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        };
+        let mut index = read_index();
+
+        if index.is_none() {
+            if let Some(fetch) = fetch_index {
+                if !official.is_empty() && fetch(&official, &index_path).is_ok() {
+                    index = read_index();
+                }
+            }
+        }
 
         match index {
             Some(index) => {
-                let objects_dir = assets_dir.join("objects");
-                let mut legacy_objects = Vec::new();
-                if let Some(objects) = index.get("objects").and_then(serde_json::Value::as_object) {
-                    for (name, object) in objects {
-                        let hash = string_at(object, "hash");
-                        if hash.len() < 2 {
-                            continue;
-                        }
-                        jobs.push(Job {
-                            source: Source::Asset { hash: hash.clone() },
-                            dest: objects_dir.join(&hash[..2]).join(&hash),
-                            size: object
-                                .get("size")
-                                .and_then(serde_json::Value::as_u64)
-                                .unwrap_or(0),
-                            sha1: hash.clone(),
-                        });
-                        legacy_objects.push((name.clone(), hash));
-                    }
-                }
-
-                let virtualize = index
-                    .get("virtual")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let map_to_resources = index
-                    .get("map_to_resources")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                if virtualize || map_to_resources {
-                    legacy = Some(LegacyAssets {
-                        index_id,
-                        objects: legacy_objects,
-                        virtualize,
-                        map_to_resources,
-                    });
-                }
+                legacy = expand_asset_index(&index, &assets_dir, index_id, &mut jobs);
             }
             None if !official.is_empty() => {
                 jobs.push(Job {
@@ -1635,7 +1621,53 @@ pub fn plan_from_local(game_dir: &Path, version_id: &str) -> Result<Plan, String
     })
 }
 
-/// 体积不符或文件缺失即视为需要补全；开启校验时对小文件额外比对 SHA1。
+fn expand_asset_index(
+    index: &serde_json::Value,
+    assets_dir: &Path,
+    index_id: String,
+    jobs: &mut Vec<Job>,
+) -> Option<LegacyAssets> {
+    let objects_dir = assets_dir.join("objects");
+    let mut legacy_objects = Vec::new();
+    if let Some(objects) = index.get("objects").and_then(serde_json::Value::as_object) {
+        for (name, object) in objects {
+            let hash = string_at(object, "hash");
+            if hash.len() < 2 {
+                continue;
+            }
+            jobs.push(Job {
+                source: Source::Asset { hash: hash.clone() },
+                dest: objects_dir.join(&hash[..2]).join(&hash),
+                size: object
+                    .get("size")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                sha1: hash.clone(),
+            });
+            legacy_objects.push((name.clone(), hash));
+        }
+    }
+
+    let virtualize = index
+        .get("virtual")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let map_to_resources = index
+        .get("map_to_resources")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if virtualize || map_to_resources {
+        return Some(LegacyAssets {
+            index_id,
+            objects: legacy_objects,
+            virtualize,
+            map_to_resources,
+        });
+    }
+    None
+}
+
+/// 体积不符或文件缺失即视为需要补全；开启校验时按 SHA1 比对，不再限制文件大小。
 pub fn job_missing(job: &Job, verify: bool) -> bool {
     let Ok(metadata) = std::fs::metadata(&job.dest) else {
         return true;
@@ -1643,7 +1675,7 @@ pub fn job_missing(job: &Job, verify: bool) -> bool {
     if job.size > 0 && metadata.len() != job.size {
         return true;
     }
-    if verify && !job.sha1.is_empty() && job.size > 0 && job.size <= 4 * 1024 * 1024 {
+    if verify && !job.sha1.is_empty() && job.size > 0 {
         return file_sha1(&job.dest)
             .map(|value| value != job.sha1)
             .unwrap_or(true);
@@ -1691,6 +1723,36 @@ pub fn spawn_repair(app: &AppHandle, state: &AppState, version_id: &str) -> Resu
     Ok(())
 }
 
+/// 资源索引缺失时当场取回并在同一轮展开对象；索引文件写入磁盘后由同步计划重读。
+async fn plan_for_repair(
+    http: &reqwest::Client,
+    mirror: &Mirror,
+    game_dir: &Path,
+    version_id: &str,
+) -> Result<Plan, String> {
+    let handle = tokio::runtime::Handle::current();
+    let http = http.clone();
+    let mirror = mirror.clone();
+    let game_dir = game_dir.to_path_buf();
+    let version_id = version_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let hook = |official: &str, dest: &Path| -> Result<(), String> {
+            let source = Source::AssetIndex {
+                official: official.to_owned(),
+            };
+            let bytes = handle.block_on(fetch_bytes(&http, &mirror, &source))?;
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("创建目录失败：{error}"))?;
+            }
+            std::fs::write(dest, bytes).map_err(|error| format!("写入资源索引失败：{error}"))
+        };
+        plan_from_local_with(&game_dir, &version_id, Some(&hook))
+    })
+    .await
+    .map_err(|error| format!("补全计划任务异常：{error}"))?
+}
+
 async fn repair_local(
     app: &AppHandle,
     http: &reqwest::Client,
@@ -1704,7 +1766,7 @@ async fn repair_local(
 
     task.set_phase(app, "prepare", "正在核对本地文件");
 
-    let mut plan = plan_from_local(&game_dir, &task.version_id)?;
+    let mut plan = plan_for_repair(http, &mirror, &game_dir, &task.version_id).await?;
     let mut round = 0;
 
     loop {
@@ -1763,7 +1825,7 @@ async fn repair_local(
             ));
         }
 
-        plan = plan_from_local(&game_dir, &task.version_id)?;
+        plan = plan_for_repair(http, &mirror, &game_dir, &task.version_id).await?;
     }
 
     task.set_phase(app, "natives", "正在解压本地库");
@@ -2076,5 +2138,165 @@ mod tests {
             loader_of(std::path::Path::new("."), "生存服", &vanilla),
             "原版"
         );
+    }
+
+    fn temp_case_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("turf-dl-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        dir
+    }
+
+    fn version_with_missing_asset_index(game_dir: &Path, version_id: &str) {
+        let dir = game_dir.join("versions").join(version_id);
+        std::fs::create_dir_all(&dir).expect("创建版本目录");
+        let json = serde_json::json!({
+            "id": version_id,
+            "assetIndex": {
+                "id": "test-index",
+                "url": "https://example.invalid/assets/indexes/test-index.json",
+                "size": 100,
+                "sha1": "0000000000000000000000000000000000000000"
+            }
+        });
+        std::fs::write(
+            dir.join(format!("{version_id}.json")),
+            serde_json::to_vec(&json).expect("序列化版本 JSON"),
+        )
+        .expect("写入版本 JSON");
+    }
+
+    fn is_index_job(job: &Job) -> bool {
+        matches!(job.source, Source::AssetIndex { .. })
+    }
+
+    // 改动前该用例会失败：旧实现只对 ≤ 4 MB 的文件比对 SHA1。
+    #[test]
+    fn job_missing_large_file_verifies_sha1() {
+        let dir = temp_case_dir("job-missing-large");
+        let dest = dir.join("client.jar");
+        std::fs::write(&dest, vec![7u8; 5 * 1024 * 1024]).expect("写入 5 MB 文件");
+        let size = std::fs::metadata(&dest).expect("读取体积").len();
+        let real_sha1 = file_sha1(&dest).expect("计算 SHA1");
+
+        let job = Job {
+            source: Source::Url("https://example.invalid/client.jar".to_owned()),
+            dest: dest.clone(),
+            size,
+            sha1: "0000000000000000000000000000000000000000".to_owned(),
+        };
+        assert!(job_missing(&job, true), "哈希不符的大文件应视为缺失");
+
+        let job = Job {
+            sha1: real_sha1,
+            ..job
+        };
+        assert!(!job_missing(&job, true), "哈希一致的大文件应视为完好");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn job_missing_size_missing_and_no_verify() {
+        let dir = temp_case_dir("job-missing-basic");
+        let dest = dir.join("lib.jar");
+        std::fs::write(&dest, b"abcd").expect("写入文件");
+
+        let job = Job {
+            source: Source::Url("https://example.invalid/lib.jar".to_owned()),
+            dest: dest.clone(),
+            size: 3,
+            sha1: String::new(),
+        };
+        assert!(job_missing(&job, false), "体积不等应视为缺失");
+
+        let job = Job {
+            dest: dir.join("absent.jar"),
+            ..job
+        };
+        assert!(job_missing(&job, false), "文件不存在应视为缺失");
+
+        let job = Job {
+            dest: dest.clone(),
+            size: 4,
+            sha1: "0000000000000000000000000000000000000000".to_owned(),
+            ..job
+        };
+        assert!(!job_missing(&job, false), "关闭校验时不比哈希");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_from_local_with_none_matches_plan_from_local() {
+        let dir = temp_case_dir("plan-none");
+        version_with_missing_asset_index(&dir, "1.0-test");
+
+        let plain = plan_from_local(&dir, "1.0-test").expect("推导计划");
+        let hooked = plan_from_local_with(&dir, "1.0-test", None).expect("推导计划");
+        assert_eq!(plain.jobs.len(), hooked.jobs.len());
+        assert!(plain.jobs.iter().any(is_index_job), "应入队索引下载任务");
+        assert!(
+            hooked.jobs.iter().any(is_index_job),
+            "无钩子时应入队索引下载任务"
+        );
+
+        let missing = plan_from_local(&dir, "absent-version").err();
+        let missing_hooked = plan_from_local_with(&dir, "absent-version", None).err();
+        assert_eq!(missing, missing_hooked);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_from_local_with_hook_expands_objects_in_single_round() {
+        let dir = temp_case_dir("plan-hook-ok");
+        version_with_missing_asset_index(&dir, "1.0-test");
+
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let index_json = serde_json::json!({
+            "objects": { "a/b.png": { "hash": hash, "size": 3 } }
+        });
+        let hook = |_official: &str, dest: &Path| -> Result<(), String> {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(dest, serde_json::to_vec(&index_json).expect("序列化索引"))
+                .map_err(|error| error.to_string())
+        };
+
+        let plan = plan_from_local_with(&dir, "1.0-test", Some(&hook)).expect("推导计划");
+        let object_dest = dir
+            .join("assets")
+            .join("objects")
+            .join(&hash[..2])
+            .join(hash);
+        assert!(
+            plan.jobs.iter().any(|job| job.dest == object_dest),
+            "应包含资源对象任务"
+        );
+        assert!(
+            !plan.jobs.iter().any(is_index_job),
+            "索引已当场取回，不应再入队索引下载任务"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_from_local_with_failed_hook_queues_index() {
+        let dir = temp_case_dir("plan-hook-fail");
+        version_with_missing_asset_index(&dir, "1.0-test");
+
+        let hook = |_official: &str, _dest: &Path| -> Result<(), String> {
+            Err("网络不可达".to_owned())
+        };
+        let plan = plan_from_local_with(&dir, "1.0-test", Some(&hook)).expect("推导计划");
+        assert!(
+            plan.jobs.iter().any(is_index_job),
+            "钩子失败时应退回入队索引下载任务"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

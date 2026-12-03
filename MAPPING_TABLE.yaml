@@ -125,3 +125,17 @@ not_migrated:
   加载器种类: 源 9 种；目标 4 种。新增 OptiFine/LiteLoader/Babric/Cleanroom/LegacyFabric 不在本次范围
   assets 虚拟资源: 见 repair.virtual_assets
   库下载走镜像: 目标 download_libraries 恒用 Source::Url，库直连条目里的地址，不经 BMCLAPI。属既有行为，不在本次范围
+
+# ── 迁移前既有的测试失败 ──────────────────────────────────────
+# 证据：在干净基线（stash 掉全部迁移改动后）运行 cargo test --lib instance::tests，
+# 同样 2 个失败、同样行号（instance.rs:1046、1085），与本次迁移无关。
+# 处理：不在迁移分支上修，避免 Batch 1 的 diff 混入无关改动。需单独处理。
+preexisting_failures:
+  - test: instance::tests::isolated_flag_roundtrip
+    at: src-tauri/src/instance.rs:1046
+    cause: 断言"未隔离时 game_root 返回 None"，但 game_root 已改为无条件返回实例目录（所有实例一律隔离）
+  - test: instance::tests::resource_dir_follows_isolation
+    at: src-tauri/src/instance.rs:1085
+    cause: 断言"未隔离时资源目录落在全局 mods"，同样基于已废弃的"未隔离"语义
+  root_cause: 产品行为改为"所有实例都按 versions/<id> 运行"后，这两个测试没跟着更新；is_isolated 上挂着 #[allow(dead_code)]，注释自述"仅用于兼容旧配置与测试"
+  note: 基线验证当时只跑了 cargo check，没跑全量测试，所以未能提前发现
