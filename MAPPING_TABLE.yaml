@@ -1,0 +1,127 @@
+# MAPPING_TABLE.yaml — Qomicex Launcher → Turf Launcher
+# 固化本次迁移涉及的概念与行为映射。写代码前必须查阅；发现新映射先更新此文件再写代码。
+#
+# 许可边界（ADR-023）：Qomicex 为 GPL-3.0-or-later，本表只映射"行为与数据形状"，
+# 目标侧代码全部按 Turf 架构独立实现，不复制源文件内容。
+
+meta:
+  source_repo: D:\Qomicex Minecraft Launcher\Qomicex.Tauri
+  source_layout: qomicex-core-rust + qomicex-downloader-rust + src-backend/qomicex-backend（axum）
+  target_repo: turf-launcher-web（单 crate Tauri 2 + React）
+  created: 2026-12-03
+  scope: 范围 (b) = Forge/NeoForge 自行解包 installer 跑 processors + 补全校验
+  decision: .memory/decisions/2026-12-03T15-18-11-*.md（方案 B）
+
+architecture:
+  source: 双进程（Tauri 壳 --命名管道--> axum 后端），HTTP 轮询取进度
+  target: 单进程，Tauri command + `app.emit` 事件推进度
+  rule: 源的 endpoint → 目标的 #[tauri::command]；源的 LaunchTracker/InstallTracker 轮询 → 目标的事件订阅
+
+# ── Forge / NeoForge 安装 ──────────────────────────────────────
+forge_install:
+  source_files:
+    - qomicex-core-rust/src/services/installers/forge/install.rs（1339 行）
+    - qomicex-core-rust/src/services/installers/forge_base.rs（953 行）
+    - qomicex-core-rust/src/services/installers/neoforge/install.rs（749 行）
+  target_files:
+    - src-tauri/src/loader.rs（install_installer 分支，替换"运行官方 installer 进程"）
+    - src-tauri/src/loader/processors.rs（新增）
+
+  flow: # 两侧一致的行为顺序
+    1_解包: installer jar 内读 version.json、install_profile.json、data/client.lzma
+    2_版本JSON: 写 versions/<id>/<id>.json，覆写 id 与 inheritsFrom=游戏版本
+    3_lzma落库: data/client.lzma → libraries/net/minecraftforge/forge/<gameVersion>-<ver>/（NeoForge 为 net/neoforged/neoforge/<ver>/）
+    4_回写: install_profile.data.BINPATCH.client = client.lzma 的绝对路径
+    5_主jar: install_profile.path 坐标 → 从 installer 的 maven/ 目录解出，落 libraries/<maven 路径>
+    6_缺失库: 逐库判定缺失并下载
+    7_processors: 按 install_profile.processors 顺序逐个执行，任一失败回滚
+    8_回滚: 删除本次新写入的文件与空目录
+
+  concepts:
+    Installer trait: 不引入。目标沿用 LoaderKind 枚举分发（ADR-011）
+    profileName 校验: forge 须为 "forge"；neoforge 须为 "neoforge"，游戏版本为 1.20.1 时放行 "forge"
+    Legacy/New 分流: install_profile.processors 缺失或为空数组 → Legacy（不跑 processors）
+    version.json 缺省: Legacy 无 version.json 时退回 install_profile.versionInfo
+    clientreq 过滤: 库条目的 clientreq == "false" 时跳过（仅 Legacy）
+
+  processor:
+    sides 过滤: processor.sides 缺失或为空 → 执行；否则须包含 "client"（忽略大小写）
+    输出幂等: outputs 任一文件存在且 SHA1 匹配 → 跳过该 processor
+    jar: 坐标 → libraries/<maven 路径>，缺失则下载
+    classpath: 数组内每项为坐标，拼 ; （Windows）
+    执行: java -cp "<classpath>;<jar>" <Main-Class> <args...>，读 jar 的 MANIFEST 取 Main-Class
+    失败判定: 进程退出码非 0；或结束后 outputs 缺失 / SHA1 不符
+    幂等恢复: 中断后重跑安装即可续上——已完成的 processor 因输出 SHA1 匹配被跳过（补全不负责跑 processors）
+
+  placeholders: # processor 参数与 data.*.client 的占位符替换
+    "{MINECRAFT_VERSION}": 游戏版本（如 1.20.1）
+    "{MINECRAFT_JAR}": "<gameDir>/versions/<version_id>/<version_id>.jar"（版本隔离目录，ADR-028）
+    "{ROOT}": 游戏目录
+    "{LIBRARY_DIR}": "<gameDir>/libraries"
+    "{INSTALLER}": installer jar 的本地路径
+    "{SIDE}": "client"
+    "{PATCHED}": processor 自定义输出占位，由 args 内的路径承载，不做全局替换
+    "data.<name>.client": "<name>"（参数里以 {name} 引用）
+    "'<hash>'": 剥掉单引号
+    "[maven:坐标]": 内联替换为本地库路径
+
+  quoting:
+    rule: 数据层（BINPATCH 等）存裸路径；加引号只在拼装命令行参数时做
+    reason: 路径含空格时，引号写在数据里会在逐参传递时被当成文件名的一部分
+
+  library_dedup: # ADR-078
+    rule: 安装期按完整坐标（group:artifact:extension:classifier:version）去重，保留所有版本
+    reason: 按 group:artifact 折叠会把 asm-commons 9.3 与 9.10.1 二选一，导致 processor 404
+    注意: 仅安装期。启动期 classpath 的合并仍按 version/manifest.rs 的 library_key 规则
+
+  missing_library_url: # ADR-079 与《Forge-NeoForge-安装器缺失库URL决策》
+    优先: install_profile 库条目带 downloads.artifact.{url,sha1} → 直接采用
+    回退: 无 downloads 字段（旧版安装器）→ 依次探测 maven.minecraftforge.net → libraries.minecraft.net（NeoForge 为 maven.neoforged.net/releases → libraries.minecraft.net）
+
+  main_jar: # ADR-028
+    source: versions/<version_dir_name>/<version_dir_name>.jar
+    target_before: 由官方 installer 生成，目录名 <mc>-forge-<forge>，主 jar 经 inheritsFrom 指回原版
+    target_after: 与源一致，主 jar 落版本隔离目录；不再出现孤儿原版目录
+
+# ── 补全（缺失文件判定） ───────────────────────────────────────
+repair:
+  source_files:
+    - qomicex-core-rust/src/services/version/locator.rs（get_miss_files / get_miss_libraries / get_miss_main_jar / get_miss_assets）
+    - src-backend/qomicex-backend/src/endpoints/instance.rs（verify-resources / repair-resources）
+  target_files:
+    - src-tauri/src/download.rs（plan_from_local / job_missing / repair_local）
+    - src-tauri/src/preflight.rs
+
+  scope: # 两侧一致：库 + 主 jar + 资源对象
+    库: 沿 inheritsFrom 合并后的 libraries
+    主jar: versions/<id>/<id>.jar；无 downloads 时沿 inheritsFrom 向上找
+    资源: assets/indexes/<id>.json 的 objects，逐个判定
+    不含: processors 产物（见 forge_install.processor.幂等恢复）
+
+  verification:
+    source: 存在且 SHA1 匹配才算就位；库条目 sha1 为空时仅看存在性。assets / 主 jar / 索引恒有 sha1，必校验
+    target_before: 体积一致即算就位；仅 verify 开启且文件 ≤ 4MB 才比 SHA1
+    target_before_defect: 客户端 jar 约 25MB，超过阈值，内容损坏但体积相同时被当成完好
+    target_after: 有 sha1 就按 SHA1 校验，去掉体积阈值
+    强制重校开关: 两侧都不做。需要时由用户删文件
+
+  asset_index:
+    source: 索引缺失或 SHA1 不符时当场下载索引，再展开对象
+    target_before: 索引缺失时只入队索引下载任务，对象要等下一轮
+    target_after: 与源一致，单轮内先取索引再展开
+
+  virtual_assets: # 本项目更完整，保留
+    source: 不生成 assets/virtual，不处理 map_to_resources
+    target: plan_from_local 的 LegacyAssets（virtualize / map_to_resources）与 materialize_legacy 保留不动
+
+  verification_setting:
+    source: 无开关，恒校验
+    target: 保留 Settings.verify_files（校验全部文件会显著拖慢启动前体检，交给用户取舍）
+
+# ── 明确不对齐的部分 ──────────────────────────────────────────
+not_migrated:
+  下载引擎: 源无块位图持久化、无主机降级、无源冷却；目标更完整，不改
+  Fabric/Quilt 安装: 两侧同构（meta 档案 + 写版本 JSON），不改
+  加载器种类: 源 9 种；目标 4 种。新增 OptiFine/LiteLoader/Babric/Cleanroom/LegacyFabric 不在本次范围
+  assets 虚拟资源: 见 repair.virtual_assets
+  库下载走镜像: 目标 download_libraries 恒用 Source::Url，库直连条目里的地址，不经 BMCLAPI。属既有行为，不在本次范围
