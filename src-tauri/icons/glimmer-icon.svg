@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="body" gradientUnits="userSpaceOnUse" x1="512" y1="107" x2="512" y2="917">
+      <stop offset="0" stop-color="#35E598" />
+      <stop offset="0.5" stop-color="#21C27F" />
+      <stop offset="1" stop-color="#0FA268" />
+    </linearGradient>
+    <radialGradient id="sheen" gradientUnits="userSpaceOnUse" cx="300" cy="285" r="340">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.26" />
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.08" />
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="aura" gradientUnits="userSpaceOnUse" cx="881" cy="205" r="180">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <clipPath id="glyph">
+      <path d="M718.83 656.83 A252.5 252.5 0 1 1 716.28 363.58 L839.65 273.95 A405 405 0 1 0 843.76 744.3 Z" />
+      <rect x="507" y="445" width="410" height="134" />
+    </clipPath>
+  </defs>
+
+  <circle cx="881" cy="205" r="180" fill="url(#aura)" />
+
+  <g clip-path="url(#glyph)">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#body)" />
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#sheen)" />
+  </g>
+
+  <path
+    d="M881.5 116 L895 185 L943 204.5 L895 224 L881.5 293 L868 224 L820 204.5 L868 185 Z"
+    fill="#FFFFFF"
+    fill-opacity="0.72"
+  />
+</svg>
