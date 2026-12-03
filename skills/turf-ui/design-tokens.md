@@ -24,7 +24,11 @@
 | `--shadow-md` | `0 14px 34px rgba(16,24,40,.09)` | 浮层、启动条、toast |
 | `--shadow-side` | 内描边 + 右侧扩散 | 侧栏投影 |
 
-圆角变量：`--radius-lg: 16px`、`--radius-md: 10px`。`--radius-md` 当前没有引用；新代码若要 10px 用变量，不要写字面量。
+圆角变量三档：`--radius-sm: 8px`、`--radius-md: 10px`、`--radius-lg: 14px`。按钮、输入、下拉触发器、分段控件、导航项用 `--radius-sm`；菜单与浮层内块用 `--radius-md`；卡片、弹层、启动条用 `--radius-lg`。新代码用变量，不要写字面量。
+
+例外只留嵌套递减与专用件：`.segmented button` 与 `.select-option` 比容器小 1px（7px），`.avatar` 按 28px 尺寸取 6px，滚动条滑块 6px，`.running-count` 用 `999px` 胶囊。这些不要改成统一令牌，改了会丢层次。
+
+过渡变量：`--t-fast: 0.16s ease`（按钮、输入、行操作等即时反馈）、`--t-base: 0.2s ease`（开关等状态切换）。
 
 主题目前只有浅色，`color-scheme: light`。`index.html` 的 `<meta name="color-scheme" content="dark">` 与 CSS 不一致，属于待统一项；不要据此添加深色样式。
 
@@ -32,10 +36,10 @@
 
 | 项 | 现状 |
 |---|---|
-| 基准字号 | `13px`（`body`），副文案 12–12.5px，微文案 9–11.5px |
-| 页面标题 | `26px` / 600 / `letter-spacing: -0.025em` |
-| 卡片圆角 | `var(--radius-lg)`（16px）；启动条 14px；按钮/输入 9px；菜单 11px；badge 5px |
-| 控件高度 | 按钮 34px、输入 34px、下拉触发器 34px、导航项 40px、标题栏 40px、窗口按钮 46×40 |
+| 基准字号 | `14px`（`body`），正文 12–13.5px，微文案 11–12.5px；全部是绝对 px，无 rem 基准 |
+| 页面标题 | `28px` / 600 / `letter-spacing: -0.025em` |
+| 卡片圆角 | `var(--radius-lg)`（14px），与启动条、弹层一致；按钮/输入/分段 8px；菜单 10px；badge 5px |
+| 控件高度 | 按钮 34px、输入 34px、下拉触发器 34px、导航项 42px、标题栏 40px、窗口按钮 46×40 |
 | 侧栏宽度 | 收起 76px / 展开 188px |
 | 页面容器 | `max-width: 1360px`，水平内边距 38px（窄屏由媒体查询覆盖） |
 | 图标 | lucide-react，14–18px，`strokeWidth` 1.6–1.9 |
@@ -48,7 +52,7 @@
 
 侧栏：`.sidebar`（`.is-collapsed`）`.brand` `.brand-mark` `.brand-text` `.nav` `.nav-item`（`.active`）`.nav-label` `.sidebar-bottom` `.account` `.avatar` `.account-meta` `.collapse-btn`
 
-基础组件：`.btn`（`.primary` `.plain` `.icon-only`）`.card` `.input` `.search` `.segmented`（按钮 `.on`）`.switch`（`.is-on`）`.switch-knob` `.badge`（`.accent` `.warn`）`.empty` `.toast`
+基础组件：`.btn`（`.primary` `.outline` `.plain` `.icon-only`）`.card` `.input` `.search` `.segmented`（按钮 `.on`）`.switch`（`.is-on`）`.switch-knob` `.badge`（`.accent` `.warn`）`.empty-state`（`.empty-state-icon` `.empty-state-text` `.empty-state-label` `.empty-state-hint`）`.toast`
 
 下拉：`.select` `.select-trigger`（`.hero`）`.select-value` `.select-hint` `.select-menu`（`.up`）`.select-option`（`.on`）`.option-main` `.option-sub` `.select-check`
 
