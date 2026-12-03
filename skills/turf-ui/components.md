@@ -11,8 +11,19 @@
 | `Select` | `Select.tsx` | `value` `options` `onChange` `ariaLabel?` `placement?` `triggerClassName?` | 自定义下拉；点击外部 / Esc 关闭；菜单 GSAP 0.18s |
 | `Toggle` | `Toggle.tsx` | `checked` `onChange` `label?` | 开关；滑块 `x: 0 / 16`，0.28s |
 | `Segmented` | `Segmented.tsx` | `value` `options` `onChange` | 分段切换；选中态 `.on`；禁用项透明度 0.4 |
+| `Modal` | `Modal.tsx` | `open` `onClose` `title?` `children` | 遮罩 + 面板；Esc 与点击遮罩关闭；内容交错入场 |
+| `ToastHost` | `Toast.tsx` | 无 | 右下角全局提示；portal 到 `body`；3.6s 自动消失，悬停暂停，可点关闭；入口是 `lib/toast` 的 `pushToast` |
+| `DownloadQueue` | `DownloadQueue.tsx` | `tasks` `onPause` `onResume` `onCancel` `onClear` `compact?` | 并发队列；按阶段排序；`compact` 用于页内弹层 |
+| `LoadingState` | `LoadingState.tsx` | `label` `hint?` | 加载态；图标缩放 + 文案上浮；spinner 循环旋转 |
+| `ErrorState` | `ErrorState.tsx` | `message` `onRetry?` | 错误态；图标回弹抖动 + 光环扩散；可带重试 |
+| `EmptyState` | `EmptyState.tsx` | `label` `hint?` | 空态；图标缩放淡入 + 文案上浮；列表无结果统一用它 |
+| `BackLink` | `BackLink.tsx` | `onBack` | 页头返回；悬浮时箭头左移 2px |
 | `GrassBlock` | `GrassBlock.tsx` | `size?` `className?` | 等轴测草方块 SVG，纯内联，`aria-hidden` |
+| `MorphIcon` | `MorphIcon.tsx` | `icon` `size?` `strokeWidth?` `className?` `title?` `duration?` | 图标切换时做 SVG path 形变；`icon` 传 lucide 组件，形变几何见 `lib/svg-morph.ts` |
+| `ActionIcon` | `ActionIcon.tsx` | `active` `busy` `idle` `done?` `className?` `flashMs?` | 异步按钮图标：静息 → 进行中 → 勾选 → 静息，每次切换都形变 |
+| `CopyActionIcon` | `ActionIcon.tsx` | `copied` `className?` `flashMs?` | 复制反馈：Copy → Check（强调色）→ Copy，复位定时器不受 `copied` 回落影响 |
 | `PixelAvatar` | `PixelAvatar.tsx` | `tone?` `size?` | 8×8 像素头像，3 套配色按 `tone` 取模 |
+| `AboutPanel` | `AboutPanel.tsx` | `onToast` | 设置「关于」整页：英雄区 / 版本信息 / 更新 / 依赖分组 / 参考项目；`system_info` 取 OS 与构建哈希，依赖清单是组件内静态表，需与 `package.json`、`Cargo.toml` 同步 |
 
 ## 2 各组件细节
 
@@ -68,10 +79,29 @@ const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 - 泛型 `<T extends string>`，`value` 必须属于 `options` 的 `value` 联合。
 - 禁用项只做透明度与点击拦截，没有 `aria-disabled`；需要无障碍语义时补，不要留在半成品。
 
-### GrassBlock / PixelAvatar
+### ToastHost
 
+- `pushToast(text, kind?)` 是唯一入口；省略 `kind` 时按措辞归类（失败 / 超时 / 不可用 → `error`，已 / 成功 / 复制 → `success`，其余 `info`）。页面通过 `onToast` 拿到它，不要另建浮层。
+- 同文案同类型连点只保留一条并重新计时；列表最多 4 条，超出丢弃最早的。
+- 停留 3.6s，底部进度条同步走完；`pointerenter` 暂停整条时间线，`pointerleave` 继续；点关闭按钮走 0.16s 退场。
+- 宿主 portal 到 `document.body`，`z-index: 400`，高于弹窗（100）与下拉菜单（300）。
+
+### GrassBlock / PixelAvatar
 - 纯 SVG，`aria-hidden`，不加载外部资源；尺寸由 `size` 控制。
 - `PixelAvatar` 只有 3 套配色，`tone` 取 `Math.abs(tone) % 3`；新增配色改 `PALETTES`，不要在调用处写颜色。
+
+### MorphIcon / ActionIcon / CopyActionIcon
+
+```tsx
+<ActionIcon active={launching} busy={LoaderCircle} idle={Play} />
+<CopyActionIcon copied={logsCopied} />
+```
+
+- `MorphIcon` 是底层：`icon` 传 lucide **组件**（`Play`，不是 `d` 字符串），切换时把旧图标的 path 形变成新图标。几何算法在 `src/lib/svg-morph.ts`，纯函数、可单独测。
+- 可见层只有一条 `<path>`，另有一棵 `display: none` 的原型 svg 挂真实图标组件供读取几何，所以每个实例会多渲染一次 lucide 组件；列表里成百上千个图标不要用。
+- `ActionIcon` 三态：`active` 为真显示 `busy`，回落时先显示 `done`（默认 `Check`）再回 `idle`，`flashMs` 默认 900ms。
+- `CopyActionIcon` 的复位定时器在组件内部且不随 `copied` 回落清理；父级仍要把 `copied` 置回 false（略晚于 900ms），否则第二次点击没有 false→true 的跳变。
+- `prefers-reduced-motion: reduce` 时直接落位，不飞；形变只由 `icon` / `active` 变化触发，不在 render 期间启动。
 
 ## 3 页面接口
 
