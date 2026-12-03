@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import gsap from "gsap";
 import {
   ArrowUp,
@@ -29,9 +29,13 @@ import { useConfirm } from "../lib/confirm";
 import { DownloadTasks, type TaskMeta } from "../components/DownloadTasks";
 import { EmptyState } from "../components/EmptyState";
 import { ErrorState } from "../components/ErrorState";
-import { LoadingState } from "../components/LoadingState";
 import { McVersionIcon } from "../components/McVersionIcon";
 import { Modal } from "../components/Modal";
+import {
+  ResourceInstallDialog,
+  type InstallRequest,
+  type PackInstallRequest,
+} from "../components/ResourceInstallDialog";
 import { Select } from "../components/Select";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { DownloadKind } from "../data";
@@ -43,7 +47,6 @@ import {
   formatCount,
   formatRelative,
   isDesktop,
-  latestFile,
   loaderLabel,
   openExternal,
   primaryFileOf,
@@ -257,10 +260,6 @@ function taskPercent(task: TaskProgress) {
   return 0;
 }
 
-function joinPath(base: string, name: string) {
-  return `${base.replace(/[\\/]+$/, "")}/${name}`;
-}
-
 function plainText(markdown: string) {
   // CurseForge 的描述是 HTML。手写实体表会被 &#10;、&amp;gt; 这类双重转义绕过，
   // 交给 DOMParser 解实体并剥标签，再按 markdown 规则收尾。
@@ -288,6 +287,10 @@ function plainText(markdown: string) {
     .trim();
 }
 
+function joinPath(base: string, name: string) {
+  return `${base.replace(/[\\/]+$/, "")}/${name}`;
+}
+
 function fileOf(version: ProjectVersion): ProjectFile | null {
   const file = primaryFileOf(version);
   if (!file) return null;
@@ -299,6 +302,110 @@ function fileOf(version: ProjectVersion): ProjectFile | null {
     versionNumber: version.versionNumber,
     gameVersions: version.gameVersions,
   };
+}
+
+const SKELETON_ROWS = 6;
+
+interface SkeletonFrameProps {
+  label: string;
+  className?: string;
+  children: ReactNode;
+}
+
+/// 骨架块靠 GSAP 呼吸，不再使用转圈图标；加载语义交给读屏器的 label。
+function SkeletonFrame({ label, className, children }: SkeletonFrameProps) {
+  const frameRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const root = frameRef.current;
+    if (!root) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const blocks = root.querySelectorAll(".dl-skel");
+    const tween = gsap.fromTo(
+      blocks,
+      { opacity: 0.5 },
+      { opacity: 1, duration: 0.78, ease: "sine.inOut", repeat: -1, yoyo: true, stagger: 0.04 }
+    );
+
+    return () => {
+      tween.kill();
+      gsap.set(blocks, { clearProps: "opacity" });
+    };
+  }, []);
+
+  return (
+    <div
+      className={`dl-skel-frame${className ? ` ${className}` : ""}`}
+      ref={frameRef}
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+    >
+      <span className="dl-skel-sr">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function VersionListSkeleton() {
+  return (
+    <SkeletonFrame className="dl-skel-list" label="正在获取版本清单">
+      <div className="dl-version-list" aria-hidden="true">
+        {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+          <div className="dl-skel-tile" key={index}>
+            <span className="dl-skel dl-skel-icon" />
+            <div className="dl-skel-lines">
+              <span className="dl-skel dl-skel-title" />
+              <span className="dl-skel dl-skel-sub" />
+            </div>
+            <span className="dl-skel dl-skel-pill" />
+          </div>
+        ))}
+      </div>
+    </SkeletonFrame>
+  );
+}
+
+function ProjectListSkeleton() {
+  return (
+    <SkeletonFrame className="dl-skel-list" label="正在搜索资源">
+      <div className="row-list" aria-hidden="true">
+        {Array.from({ length: SKELETON_ROWS - 1 }, (_, index) => (
+          <div className="row dl-card dl-skel-row" key={index}>
+            <span className="dl-skel dl-skel-mark" />
+            <div className="dl-skel-lines">
+              <span className="dl-skel dl-skel-title" />
+              <span className="dl-skel dl-skel-sub" />
+              <span className="dl-skel dl-skel-meta" />
+            </div>
+            <span className="dl-skel dl-skel-pill" />
+          </div>
+        ))}
+      </div>
+    </SkeletonFrame>
+  );
+}
+
+function ProjectDetailSkeleton() {
+  return (
+    <SkeletonFrame className="dl-skel-detail" label="正在读取项目详情">
+      <div aria-hidden="true">
+        <span className="dl-skel dl-skel-para" />
+        <span className="dl-skel dl-skel-para short" />
+        <span className="dl-skel dl-skel-para" />
+        <div className="dl-skel dl-skel-panel" />
+      </div>
+    </SkeletonFrame>
+  );
+}
+
+function SelectSkeleton({ label }: { label: string }) {
+  return (
+    <SkeletonFrame className="dl-skel-inline" label={label}>
+      <span className="dl-skel dl-skel-select" aria-hidden="true" />
+    </SkeletonFrame>
+  );
 }
 
 interface DownloadPageProps {
@@ -458,16 +565,19 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     body: string;
   } | null>(null);
 
+  /// 社区资源安装目标：列表卡片传 null 版本，详情弹层带上已选版本与已加载列表。
+  const [installTarget, setInstallTarget] = useState<{
+    project: ProjectHit;
+    kind: string;
+    versions: ProjectVersion[] | null;
+    version: ProjectVersion | null;
+  } | null>(null);
+
+  /// 详情弹层的「下载到文件夹」：文件固定为当前选中的版本，文件夹可改。
   const [downloadTarget, setDownloadTarget] = useState<ProjectHit | null>(null);
-  const [targetOpen, setTargetOpen] = useState(false);
   const [targetFile, setTargetFile] = useState<ProjectFile | null>(null);
   const [targetDir, setTargetDir] = useState("");
-  const [targetLoading, setTargetLoading] = useState(false);
   const [targetError, setTargetError] = useState("");
-  const [targetGame, setTargetGame] = useState("");
-  const [targetLoader, setTargetLoader] = useState("");
-  const [targetGames, setTargetGames] = useState<string[]>([]);
-  const [targetLoaders, setTargetLoaders] = useState<string[]>([]);
 
   const tasksNavRef = useRef<HTMLButtonElement>(null);
   const lastPointer = useRef({ x: 0, y: 0 });
@@ -480,7 +590,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
   const filterRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const detailSeq = useRef(0);
-  const targetSeq = useRef(0);
   const searchSeq = useRef(0);
   const loadedPages = useRef<Set<number>>(new Set());
   const animatedIds = useRef<Set<string>>(new Set());
@@ -1015,7 +1124,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         }}
       >
         <span className="dl-ver-icon">
-          <McVersionIcon size={38} group={group} />
+          <McVersionIcon size={32} group={group} />
         </span>
 
         <div className="dl-ver-info">
@@ -1033,6 +1142,17 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
             {installState(version.id)}
           </div>
         </div>
+
+        <button
+          type="button"
+          className="btn outline dl-ver-install"
+          onClick={(event) => {
+            event.stopPropagation();
+            openDetail(version);
+          }}
+        >
+          安装
+        </button>
 
         <ChevronRight size={15} className="dl-ver-go" />
       </article>
@@ -1367,104 +1487,94 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
   const closeProjectDetail = () => {
     detailSeq.current += 1;
     setDetailOpen(false);
+    // 「下载到文件夹」现在内联在详情里，关详情时一并收起，避免下次打开残留。
+    closeDownloadTarget();
   };
 
-  const openDownloadTarget = async (project: ProjectHit, version: ProjectVersion | null) => {
+  /// 社区资源安装：本体与前置逐个进队列，落盘目录由后端按实例隔离规则解析。
+  const handleResourceInstall = async (request: InstallRequest) => {
+    const dir = await downloadApi.resourceInstallDir(request.instance.id, request.kind);
+    const category = (KIND_CATEGORY as Record<string, string>)[request.kind] ?? "资源";
+    for (const entry of request.entries) {
+      const label = `${entry.name} · ${request.instance.id}`;
+      // 资源列表按文件名读取项目图标；下载失败时文件不存在，映射不会显示。
+      if (request.iconUrl) {
+        void downloadApi
+          .setResourceIcon(request.instance.id, entry.fileName, request.iconUrl)
+          .catch(() => undefined);
+      }
+      taskMeta.current.set(label, {
+        title: `安装 ${entry.name}`,
+        category,
+        gameVersion: request.instance.gameVersion,
+        createdAt: Date.now(),
+        iconUrl: request.iconUrl,
+      });
+      await downloadApi.startFile({
+        taskId: `res:${request.instance.id}:${entry.fileName}`,
+        label,
+        url: entry.url,
+        destDir: dir,
+        fileName: entry.fileName,
+        sha1: entry.sha1,
+        size: entry.size,
+      });
+    }
+    onToast(`已加入下载队列：${request.entries.length} 个文件装入 ${request.instance.id}`);
+    closeProjectDetail();
+    flyToTasks();
+  };
+
+  /// 整合包按清单自动建实例：不选已有实例，后端先准备游戏版本与加载器再导入。
+  const handleInstallPack = async (request: PackInstallRequest) => {
+    const entry = request.entries[0];
+    if (!entry) throw new Error("整合包没有可下载文件");
+    onToast("已开始安装整合包，进度见下载任务");
+    downloadApi
+      .installModpackUrl({
+        url: entry.url,
+        fileName: entry.fileName,
+        sha1: entry.sha1,
+        size: entry.size,
+        iconUrl: request.iconUrl,
+      })
+      .then(async (report) => {
+        const skippedNote =
+          report.skipped > 0
+            ? `，跳过 ${report.skipped} 个${
+                report.skippedFiles.length
+                  ? `（${report.skippedFiles.slice(0, 3).join("、")}${
+                      report.skippedFiles.length > 3 ? " 等" : ""
+                    }）`
+                  : ""
+              }`
+            : "";
+        onToast(
+          `整合包已安装：${report.instanceId}（${report.files} 个文件${skippedNote}）`
+        );
+        await refreshInstalled();
+        setTasks(await downloadApi.listTasks());
+      })
+      .catch((error) => onToast(`整合包安装失败：${errorText(error)}`));
+  };
+
+  /// 详情弹层的次要入口：把当前选中的文件下到任意文件夹，不装进实例。
+  const openDownloadTarget = (project: ProjectHit, version: ProjectVersion | null) => {
     if (!desktop) {
       onToast("资源下载需在桌面窗口中运行");
       return;
     }
-
-    const request = ++targetSeq.current;
+    const file = version ? fileOf(version) : null;
     setDownloadTarget(project);
-    setTargetOpen(true);
     setTargetDir(settings ? joinPath(settings.gameDir, KIND_DIR[kind]) : "");
-    setTargetError("");
-    setTargetFile(null);
-    setTargetLoading(true);
-    setTargetGame("");
-    setTargetLoader("");
-    setTargetGames([]);
-    setTargetLoaders([]);
-
-    try {
-      let gamesSource = project.gameVersions;
-      let loadersSource: string[] = [];
-      try {
-        const info = await projectDetail(project);
-        if (info.gameVersions.length) gamesSource = info.gameVersions;
-        if (info.loaders.length) loadersSource = info.loaders;
-      } catch {
-        // 详情接口超时不阻断下载，退回搜索结果自带的版本标签
-      }
-      if (request !== targetSeq.current) return;
-
-      // 正式版排在快照前面，默认值取第一个正式版，避免默认选到 26w14a 这类快照。
-      const isRelease = (id: string) => /^\d+(\.\d+)*$/.test(id);
-      const games = gamesSource.slice().sort((a, b) => {
-        const releaseA = isRelease(a);
-        const releaseB = isRelease(b);
-        if (releaseA !== releaseB) return releaseA ? -1 : 1;
-        return b.localeCompare(a, "en", { numeric: true });
-      });
-      setTargetGames(games);
-      setTargetLoaders(loadersSource);
-
-      if (version) {
-        const file = fileOf(version);
-        setTargetGame(version.gameVersions[0] ?? games[0] ?? "");
-        setTargetLoader(version.loaders[0] ?? loadersSource[0] ?? "");
-        setTargetFile(file);
-        if (!file) setTargetError("该版本没有可下载文件");
-        return;
-      }
-
-      const game = games[0] ?? "";
-      const loader = loadersSource[0] ?? "";
-      setTargetGame(game);
-      setTargetLoader(loader);
-      const latest = await latestFile(project, game || undefined, loader || undefined);
-      if (request === targetSeq.current) setTargetFile(latest);
-    } catch (error) {
-      if (request === targetSeq.current) setTargetError(errorText(error));
-    } finally {
-      if (request === targetSeq.current) setTargetLoading(false);
-    }
-  };
-
-  const resolveTargetFile = async (game: string, loader: string) => {
-    const project = downloadTarget;
-    if (!project) return;
-    const request = ++targetSeq.current;
-    setTargetLoading(true);
-    setTargetError("");
-    try {
-      const file = await latestFile(project, game || undefined, loader || undefined);
-      if (request === targetSeq.current) setTargetFile(file);
-    } catch (error) {
-      if (request === targetSeq.current) {
-        setTargetFile(null);
-        setTargetError(errorText(error));
-      }
-    } finally {
-      if (request === targetSeq.current) setTargetLoading(false);
-    }
-  };
-
-  const pickTargetGame = (value: string) => {
-    setTargetGame(value);
-    void resolveTargetFile(value, targetLoader);
-  };
-
-  const pickTargetLoader = (value: string) => {
-    setTargetLoader(value);
-    void resolveTargetFile(targetGame, value);
+    setTargetFile(file);
+    setTargetError(file ? "" : "该版本没有可下载文件");
   };
 
   const closeDownloadTarget = () => {
-    targetSeq.current += 1;
-    setTargetOpen(false);
-    setTargetLoading(false);
+    setDownloadTarget(null);
+    setTargetFile(null);
+    setTargetError("");
   };
 
   const pickTargetDir = async () => {
@@ -1484,7 +1594,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
       onToast("请选择下载文件夹");
       return;
     }
-
     const label = `${downloadTarget.title} ${targetFile.versionNumber}`;
     try {
       await downloadApi.startFile({
@@ -1497,9 +1606,9 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         size: targetFile.size,
       });
       taskMeta.current.set(label, {
-        title: `安装 ${zhOf(downloadTarget)?.zh ?? downloadTarget.title}`,
+        title: `下载 ${zhOf(downloadTarget)?.zh ?? downloadTarget.title}`,
         category: KIND_CATEGORY[kind],
-        gameVersion: gameVersion.trim(),
+        gameVersion: targetFile.gameVersions[0] ?? gameVersion.trim(),
         createdAt: Date.now(),
         iconUrl: downloadTarget.iconUrl,
       });
@@ -1512,8 +1621,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     }
   };
 
-  const taskState = (versionId: string) => {
-    const task = taskOf(versionId);
+  const taskState = (versionId: string) => {    const task = taskOf(versionId);
     const busy =
       task?.phase === "prepare" || task?.phase === "download" || task?.phase === "natives";
     const percent =
@@ -1537,7 +1645,10 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
       <header className="page-head">
         <div>
           <BackLink onBack={onBack} />
-          <h1 className="page-title">下载中心</h1>
+          <h1 className="page-title">
+            <Download className="page-title-icon" size={22} />
+            下载中心
+          </h1>
         </div>
         <div className="head-actions">
           <button
@@ -1645,20 +1756,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                   onClick={() => setOnlyFavorites((value) => !value)}
                 >
                   <Heart size={16} fill={onlyFavorites ? "currentColor" : "none"} />
-                </button>
-                <button
-                  type="button"
-                  className={`dl-search-btn${filtersOpen ? " on" : ""}`}
-                  aria-label={filtersOpen ? "收起筛选" : "展开筛选"}
-                  onClick={() => setFiltersOpen((value) => !value)}
-                >
-                  <ChevronDown
-                    size={16}
-                    style={{
-                      transform: filtersOpen ? "rotate(180deg)" : "none",
-                      transition: "transform 0.2s ease",
-                    }}
-                  />
                 </button>
               </div>
 
@@ -1811,9 +1908,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
               {!desktop && (
                 <EmptyState label="下载功能需在桌面窗口中运行" hint="请从桌面应用打开" />
               )}
-              {desktop && loading && !manifest && (
-                <LoadingState label="正在获取版本清单" hint="从下载源读取 Minecraft 版本列表" />
-              )}
+              {desktop && loading && !manifest && <VersionListSkeleton />}
               {desktop && loadError && !manifest && (
                 <ErrorState message={loadError} onRetry={() => loadManifest(true)} />
               )}
@@ -1886,16 +1981,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
           ) : (
             <div className="row-list">
               {shownProjects.map((project, index) => {
-                const task = taskOf(`res:${project.id}`);
-                const busy =
-                  task?.phase === "prepare" ||
-                  task?.phase === "download" ||
-                  task?.phase === "natives";
-                const percent =
-                  task && task.totalBytes > 0
-                    ? Math.round((task.doneBytes / task.totalBytes) * 100)
-                    : 0;
-
                 const zh = zhOf(project);
                 // 百科条目没有下载文件，单独分组显示，避免和可下载资源混在一起。
                 const showDivider =
@@ -1992,7 +2077,27 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                         />
                       </button>
 
-                      {project.source === "mcmod" ? (
+                      {project.source !== "mcmod" && (
+                        <button
+                          type="button"
+                          className="btn outline dl-btn"
+                          disabled={!desktop}
+                          title={
+                            kind === "modpack"
+                              ? "按整合包要求自动创建实例并安装"
+                              : "选择实例，把文件直接装进实例目录"
+                          }
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setInstallTarget({ project, kind, versions: null, version: null });
+                          }}
+                        >
+                          <Package size={14} />
+                          安装
+                        </button>
+                      )}
+
+                      {project.source === "mcmod" && (
                         <button
                           type="button"
                           className="btn outline dl-btn"
@@ -2003,27 +2108,6 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                         >
                           <ExternalLink size={14} />
                           百科
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn outline dl-btn"
-                          disabled={!desktop || busy || task?.phase === "done"}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void openDownloadTarget(project, null);
-                          }}
-                        >
-                          {task?.phase === "done" ? (
-                            "已下载"
-                          ) : busy ? (
-                            `${percent}%`
-                          ) : (
-                            <>
-                              <Download size={14} />
-                              下载
-                            </>
-                          )}
                         </button>
                       )}
                     </div>
@@ -2037,7 +2121,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
               )}
 
               {(projectLoading || !projectLoaded) && projects.length === 0 && (
-                <LoadingState label="正在搜索资源" hint="并行检索 Modrinth、CurseForge 与 MCMOD" />
+                <ProjectListSkeleton />
               )}
               {projectError && <ErrorState message={projectError} />}
               {!projectLoading && !projectError && projectLoaded && shownProjects.length === 0 && (
@@ -2178,9 +2262,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
               <p className="project-desc-en">{detailDesc}</p>
             )}
 
-            {projectDetailLoading && (
-              <LoadingState label="正在读取项目详情" hint="从 Modrinth 获取版本与说明" />
-            )}
+            {projectDetailLoading && <ProjectDetailSkeleton />}
             {projectDetailError && <ErrorState message={projectDetailError} />}
 
             {projectInfo?.body && (
@@ -2294,6 +2376,60 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
               </section>
             )}
 
+            {downloadTarget && (
+              <div className="download-target download-target-inline">
+                <div className="download-target-file">
+                  <span className={`dl-mark ${kind}`}>
+                    {downloadTarget.iconUrl ? (
+                      <img src={downloadTarget.iconUrl} alt="" />
+                    ) : (
+                      downloadTarget.title.slice(0, 1).toUpperCase()
+                    )}
+                  </span>
+                  <div className="download-target-file-main">
+                    <strong>{zhOf(downloadTarget)?.zh ?? downloadTarget.title}</strong>
+                    <span>
+                      {targetFile
+                        ? `${targetFile.fileName} · ${formatBytes(targetFile.size)}`
+                        : "没有可下载文件"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="download-target-dir">
+                  <span className="download-target-label">下载到</span>
+                  <div className="path" title={targetDir}>
+                    {targetDir || "未选择文件夹"}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn outline"
+                    onClick={() => void pickTargetDir()}
+                    disabled={!desktop}
+                  >
+                    浏览
+                  </button>
+                </div>
+
+                {targetError && <ErrorState message={targetError} />}
+
+                <div className="download-target-actions">
+                  <button type="button" className="btn outline" onClick={closeDownloadTarget}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => void confirmDownload()}
+                    disabled={!targetFile || !targetDir}
+                  >
+                    <Download size={15} />
+                    开始下载
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="project-actions">
               {detailProject.source !== "mcmod" && (
                 <button
@@ -2325,138 +2461,55 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                   打开 MCMOD 页面
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={!desktop || projectVersions.length === 0 || !selectedVersionId}
-                  onClick={() => {
-                    const version =
-                      projectVersions.find((entry) => entry.id === selectedVersionId) ?? null;
-                    void openDownloadTarget(detailProject, version);
-                  }}
-                >
-                  <Download size={15} />
-                  下载到文件夹
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn outline"
+                    disabled={!desktop || projectVersions.length === 0}
+                    onClick={() => {
+                      const version =
+                        projectVersions.find((entry) => entry.id === selectedVersionId) ?? null;
+                      openDownloadTarget(detailProject, version);
+                    }}
+                  >
+                    <Download size={15} />
+                    下载到文件夹
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!desktop || projectVersions.length === 0}
+                    onClick={() => {
+                      setInstallTarget({
+                        project: detailProject,
+                        kind,
+                        versions: projectVersions,
+                        version:
+                          projectVersions.find((entry) => entry.id === selectedVersionId) ?? null,
+                      });
+                    }}
+                  >
+                    <Package size={15} />
+                    {kind === "modpack" ? "安装整合包" : "安装到实例"}
+                  </button>
+                </>
               )}
             </div>
           </div>
         )}
       </Modal>
 
-      <Modal
-        open={targetOpen}
-        title="选择下载文件夹"
-        onClose={closeDownloadTarget}
-        width={520}
-      >
-        {downloadTarget && (
-          <div className="download-target">
-            <div className="download-target-file">
-              <span className={`dl-mark ${kind}`}>
-                {downloadTarget.iconUrl ? (
-                  <img src={downloadTarget.iconUrl} alt="" />
-                ) : (
-                  downloadTarget.title.slice(0, 1).toUpperCase()
-                )}
-              </span>
-              <div className="download-target-file-main">
-                <strong>{zhOf(downloadTarget)?.zh ?? downloadTarget.title}</strong>
-                <span>
-                  {targetFile
-                    ? `${targetFile.fileName} · ${formatBytes(targetFile.size)}`
-                    : targetLoading
-                      ? "正在读取文件信息"
-                      : "没有可下载文件"}
-                </span>
-              </div>
-            </div>
-
-            {targetGames.length > 0 ? (
-              <div className="download-target-games">
-                <span className="download-target-label">游戏版本</span>
-                <Select
-                  value={targetGame}
-                  options={targetGames.map((id) => ({ value: id, label: id }))}
-                  onChange={pickTargetGame}
-                  ariaLabel="选择游戏版本"
-                  triggerClassName="dl-target-select"
-                />
-              </div>
-            ) : (
-              targetFile &&
-              targetFile.gameVersions.length > 0 && (
-                <div className="download-target-games">
-                  <span className="download-target-label">游戏版本</span>
-                  <div className="download-target-game-list">
-                    {targetFile.gameVersions.slice(0, 10).map((id) => (
-                      <span className="badge dl-ver" key={id}>
-                        {id}
-                      </span>
-                    ))}
-                    {targetFile.gameVersions.length > 10 && (
-                      <span className="badge dl-ver more">
-                        +{targetFile.gameVersions.length - 10}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )
-            )}
-
-            {targetLoaders.length > 0 && (
-              <div className="download-target-games">
-                <span className="download-target-label">加载器</span>
-                <Select
-                  value={targetLoader}
-                  options={targetLoaders.map((id) => ({
-                    value: id,
-                    label: LOADER_DISPLAY[id] ?? id,
-                  }))}
-                  onChange={pickTargetLoader}
-                  ariaLabel="选择加载器"
-                  triggerClassName="dl-target-select"
-                />
-              </div>
-            )}
-
-            <div className="download-target-dir">
-              <span className="download-target-label">下载到</span>
-              <div className="path" title={targetDir}>
-                {targetDir || "未选择文件夹"}
-              </div>
-              <button
-                type="button"
-                className="btn outline"
-                onClick={() => void pickTargetDir()}
-                disabled={!desktop}
-              >
-                浏览
-              </button>
-            </div>
-
-            {targetLoading && (
-              <LoadingState label="正在读取文件信息" hint="从 Modrinth 获取最新文件" />
-            )}
-            {targetError && <ErrorState message={targetError} />}
-
-            <div className="download-target-actions">
-              <button type="button" className="btn outline" onClick={closeDownloadTarget}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => void confirmDownload()}
-                disabled={!targetFile || !targetDir || targetLoading}
-              >
-                <Download size={15} />
-                开始下载
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      <ResourceInstallDialog
+        open={installTarget !== null}
+        project={installTarget?.project ?? null}
+        kind={installTarget?.kind ?? kind}
+        versions={installTarget?.versions ?? null}
+        initialVersion={installTarget?.version ?? null}
+        instances={installed}
+        onClose={() => setInstallTarget(null)}
+        onInstall={handleResourceInstall}
+        onInstallPack={handleInstallPack}
+      />
 
       <button
         type="button"
@@ -2531,7 +2584,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
               <div className="dl-field" data-modal-item>
                 <span>{loaderPick.label} 版本</span>
                 {loaderLoading ? (
-                  <LoadingState label="正在读取加载器版本" />
+                  <SelectSkeleton label="正在读取加载器版本" />
                 ) : loaderVersions.length > 0 ? (
                   <Select
                     value={loaderVersion}

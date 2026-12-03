@@ -6,7 +6,9 @@ export const PROGRESS_EVENT = "download://progress";
 
 export type TaskPhase =
   | "prepare"
+  | "resolve"
   | "download"
+  | "extract"
   | "natives"
   | "done"
   | "error"
@@ -43,9 +45,13 @@ export interface ManifestView {
 
 export interface InstalledVersion {
   id: string;
+  /// 实例对应的 Minecraft 版本，社区资源安装时按它筛选版本。
+  gameVersion: string;
   loader: string;
   hasJar: boolean;
   modified: number;
+  /// 整合包资源图标；原版或未声明时为 null。
+  iconUrl: string | null;
 }
 
 export type TranslateApi = "mymemory" | "google" | "bing" | "youdao";
@@ -119,6 +125,22 @@ export interface MemoryInfo {
   availableMb: number;
 }
 
+export interface LauncherSystemInfo {
+  appVersion: string;
+  buildHash: string;
+  osName: string;
+  osVersion: string;
+  arch: string;
+  totalMb: number;
+  availableMb: number;
+}
+
+/// 目标目录所在盘的容量；非 Windows 或读取失败时为 null。
+export interface DiskSpace {
+  totalBytes: number;
+  freeBytes: number;
+}
+
 export interface GameStatus {
   versionId: string;
   pid: number;
@@ -188,6 +210,8 @@ export interface ResourceFile {
   description: string;
   mcRequirement: string;
   compatible: boolean;
+  /// 资源安装时记录的项目图标；本地已有文件为 null。
+  iconUrl: string | null;
 }
 
 export interface WorldInfo {
@@ -209,6 +233,8 @@ export interface InstanceOverview {
   hasJar: boolean;
   /// 版本隔离：实例使用独立 gameDir，mod / 存档互不干扰。
   isolated: boolean;
+  /// 整合包资源图标；原版实例为 null。
+  iconUrl: string | null;
 }
 
 export interface InstanceResources {
@@ -300,6 +326,12 @@ export const downloadApi = {
   systemMemory() {
     return invoke<MemoryInfo>("system_memory");
   },
+  systemInfo() {
+    return invoke<LauncherSystemInfo>("system_info");
+  },
+  diskSpace(path: string) {
+    return invoke<DiskSpace | null>("disk_space", { path });
+  },
   openUrl(url: string) {
     return invoke<void>("open_url", { url });
   },
@@ -381,15 +413,49 @@ export const downloadApi = {
   previewModpack(path: string) {
     return invoke<ModpackPreview>("preview_modpack", { path });
   },
-  importModpack(path: string, baseVersion: string, instanceName?: string) {
+  /// 基础版本由后端按整合包清单自动准备，前端只负责传实例名（可留空用整合包名）。
+  importModpack(path: string, instanceName?: string, iconUrl?: string) {
     return invoke<ModpackImportReport>("import_modpack", {
       path,
-      baseVersion,
       instanceName: instanceName ?? null,
+      iconUrl: iconUrl ?? null,
     });
+  },
+  /// 下载中心安装整合包：下载文件 + 自动安装清单要求的游戏版本与加载器 + 导入。
+  installModpackUrl(request: {
+    url: string;
+    fileName: string;
+    sha1?: string;
+    size?: number;
+    instanceName?: string;
+    iconUrl?: string;
+  }) {
+    return invoke<ModpackImportReport>("install_modpack_url", {
+      url: request.url,
+      fileName: request.fileName,
+      sha1: request.sha1 ?? null,
+      size: request.size ?? 0,
+      instanceName: request.instanceName ?? null,
+      iconUrl: request.iconUrl ?? null,
+    });
+  },
+  /// 导入任务的 taskId 就是实例 id（后端按实例 id 注册进任务表），复用同一条取消命令。
+  cancelImport(instanceId: string) {
+    return invoke<void>("cancel_download", { taskId: instanceId });
   },
   setResourceEnabled(path: string, enabled: boolean) {
     return invoke<string>("set_resource_enabled", { path, enabled });
+  },
+  /// 实例接收某类社区资源的目录：隔离实例在 versions/<id>/ 下，未隔离落全局 gameDir。
+  resourceInstallDir(versionId: string, kind: string) {
+    return invoke<string>("resource_install_dir", { versionId, kind });
+  },
+  setResourceIcon(versionId: string, fileName: string, iconUrl: string | null) {
+    return invoke<void>("set_resource_icon", {
+      versionId,
+      fileName,
+      iconUrl: iconUrl ?? null,
+    });
   },
   deleteResource(path: string) {
     return invoke<void>("delete_resource", { path });
@@ -400,8 +466,14 @@ export const downloadApi = {
   openPath(path: string) {
     return invoke<void>("open_path", { path });
   },
-  readInstanceLog(name: string) {
-    return invoke<string[]>("read_instance_log", { name });
+  readInstanceLog(name: string, versionId?: string) {
+    return invoke<string[]>("read_instance_log", {
+      name,
+      versionId: versionId ?? null,
+    });
+  },
+  analyzeLog(versionId: string) {
+    return invoke<LogAnalysis>("analyze_instance_log", { versionId });
   },
   launchLogTail(limit: number) {
     return invoke<string[]>("launch_log_tail", { limit });
@@ -473,6 +545,7 @@ export interface ModpackPreview {
   gameVersion: string;
   loader: string;
   files: number;
+  overrides: number;
   importable: boolean;
   requiresApiKey: boolean;
 }
@@ -482,6 +555,21 @@ export interface ModpackImportReport {
   files: number;
   overrides: number;
   skipped: number;
+  skippedFiles: string[];
+}
+
+export interface LogIssue {
+  severity: string;
+  title: string;
+  detail: string;
+  suggestion: string;
+  line: number;
+}
+
+export interface LogAnalysis {
+  source: string;
+  scanned: number;
+  issues: LogIssue[];
 }
 
 export const GAME_STAGE_EVENT = "game://stage";
@@ -1253,6 +1341,13 @@ export interface ProjectVersionFile {
   primary: boolean;
 }
 
+/// 上游声明的依赖：`kind` 为 required / optional / incompatible / embedded。
+export interface ProjectDependency {
+  projectId: string;
+  versionId: string;
+  kind: string;
+}
+
 export interface ProjectVersion {
   id: string;
   name: string;
@@ -1261,6 +1356,7 @@ export interface ProjectVersion {
   loaders: string[];
   datePublished: string;
   files: ProjectVersionFile[];
+  dependencies: ProjectDependency[];
 }
 
 export function primaryFileOf(version: ProjectVersion): ProjectVersionFile | undefined {
@@ -1342,6 +1438,7 @@ export async function projectVersions(project: ProjectHit): Promise<ProjectVersi
           primary: true,
         },
       ],
+      dependencies: [],
     }));
   }
 
@@ -1362,6 +1459,11 @@ export async function projectVersions(project: ProjectHit): Promise<ProjectVersi
       primary?: boolean;
       hashes?: { sha1?: string };
     }[];
+    dependencies?: {
+      project_id?: string;
+      version_id?: string | null;
+      dependency_type?: string;
+    }[];
   }[];
 
   return data.map((version) => ({
@@ -1378,7 +1480,118 @@ export async function projectVersions(project: ProjectHit): Promise<ProjectVersi
       size: file.size,
       primary: Boolean(file.primary),
     })),
+    dependencies: (version.dependencies ?? [])
+      .filter((dependency) => dependency.project_id)
+      .map((dependency) => ({
+        projectId: dependency.project_id ?? "",
+        versionId: dependency.version_id ?? "",
+        kind: dependency.dependency_type ?? "required",
+      })),
   }));
+}
+
+export interface ResolvedDependency {
+  projectId: string;
+  title: string;
+  iconUrl: string;
+  versionId: string;
+  versionNumber: string;
+  file: ProjectVersionFile | null;
+  /// 上游声明了必需依赖，但目标实例的游戏版本 / 加载器上没有可用文件。
+  missing: boolean;
+}
+
+interface ModrinthVersionRow {
+  id: string;
+  version_number?: string;
+  files?: {
+    url: string;
+    filename: string;
+    size: number;
+    primary?: boolean;
+    hashes?: { sha1?: string };
+  }[];
+}
+
+function modrinthFile(row: ModrinthVersionRow) {
+  const files = (row.files ?? []).map((file) => ({
+    url: file.url,
+    fileName: file.filename,
+    sha1: file.hashes?.sha1 ?? "",
+    size: file.size,
+    primary: Boolean(file.primary),
+  }));
+  const file = files.find((entry) => entry.primary) ?? files[0];
+  if (!file) return null;
+  return { versionId: row.id, versionNumber: row.version_number ?? "", file };
+}
+
+async function modrinthProjectMeta(ids: string[]) {
+  const meta = new Map<string, { title: string; iconUrl: string }>();
+  if (ids.length === 0) return meta;
+  const response = await modrinthFetch(
+    `${MODRINTH}/projects?ids=${encodeURIComponent(JSON.stringify(ids))}`
+  );
+  if (!response.ok) return meta;
+  const rows = (await response.json()) as {
+    id: string;
+    title: string;
+    icon_url?: string;
+  }[];
+  for (const row of rows) meta.set(row.id, { title: row.title, iconUrl: row.icon_url ?? "" });
+  return meta;
+}
+
+/// 依赖优先用上游钉住的 versionId；没有钉版本时按实例的游戏版本与加载器挑最新一条。
+async function dependencyFile(
+  dependency: ProjectDependency,
+  gameVersion: string,
+  loader: string
+) {
+  if (dependency.versionId) {
+    const response = await modrinthFetch(`${MODRINTH}/version/${dependency.versionId}`);
+    if (response.ok) return modrinthFile((await response.json()) as ModrinthVersionRow);
+  }
+  const query = new URLSearchParams();
+  if (gameVersion) query.set("game_versions", JSON.stringify([gameVersion]));
+  if (loader) query.set("loaders", JSON.stringify([loader]));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  const response = await modrinthFetch(
+    `${MODRINTH}/project/${dependency.projectId}/version${suffix}`
+  );
+  if (!response.ok) return null;
+  const rows = (await response.json()) as ModrinthVersionRow[];
+  return rows.length > 0 ? modrinthFile(rows[0]) : null;
+}
+
+/// 解析必需依赖：批量取项目名与图标，再逐个挑与目标实例兼容的文件。
+export async function resolveDependencies(
+  version: ProjectVersion,
+  gameVersion: string,
+  loader: string
+): Promise<ResolvedDependency[]> {
+  const required = version.dependencies.filter(
+    (dependency) => dependency.kind === "required" && dependency.projectId
+  );
+  if (required.length === 0) return [];
+
+  const ids = Array.from(new Set(required.map((dependency) => dependency.projectId)));
+  const meta = await modrinthProjectMeta(ids);
+
+  return Promise.all(
+    required.map(async (dependency) => {
+      const resolved = await dependencyFile(dependency, gameVersion, loader).catch(() => null);
+      return {
+        projectId: dependency.projectId,
+        title: meta.get(dependency.projectId)?.title ?? dependency.projectId,
+        iconUrl: meta.get(dependency.projectId)?.iconUrl ?? "",
+        versionId: resolved?.versionId ?? dependency.versionId,
+        versionNumber: resolved?.versionNumber ?? "",
+        file: resolved?.file ?? null,
+        missing: !resolved?.file,
+      };
+    })
+  );
 }
 
 export function formatBytes(bytes: number) {

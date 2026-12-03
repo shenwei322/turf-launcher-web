@@ -33,7 +33,9 @@ export interface TaskMeta {
 
 const PHASE_LABEL: Record<TaskPhase, string> = {
   prepare: "待补全",
+  resolve: "解析清单",
   download: "下载中",
+  extract: "解压覆盖",
   natives: "解压中",
   done: "已完成",
   error: "失败",
@@ -43,7 +45,9 @@ const PHASE_LABEL: Record<TaskPhase, string> = {
 
 const ORDER: Record<TaskPhase, number> = {
   prepare: 0,
+  resolve: 0,
   download: 0,
+  extract: 0,
   natives: 0,
   paused: 1,
   error: 2,
@@ -51,7 +55,7 @@ const ORDER: Record<TaskPhase, number> = {
   cancelled: 3,
 };
 
-const ACTIVE: TaskPhase[] = ["prepare", "download", "natives"];
+const ACTIVE: TaskPhase[] = ["prepare", "resolve", "download", "extract", "natives"];
 
 type FilterId = "all" | "active" | "paused" | "prepare" | "done" | "error";
 
@@ -76,7 +80,7 @@ const CATEGORY_ICON: Record<string, typeof Box> = {
 
 function matchFilter(task: TaskProgress, filter: FilterId) {
   if (filter === "all") return true;
-  if (filter === "active") return task.phase === "download" || task.phase === "natives";
+  if (filter === "active") return ACTIVE.includes(task.phase);
   if (filter === "prepare") return task.phase === "prepare";
   return task.phase === filter;
 }
@@ -140,6 +144,9 @@ interface TaskCardProps {
 
 function TaskCard({ task, meta, Icon, onPause, onResume, onCancel }: TaskCardProps) {
   const [iconFailed, setIconFailed] = useState(false);
+  // 已完成的任务默认收成一行：步骤、速度曲线、文件数在收尾后只是噪音。
+  const [open, setOpen] = useState(false);
+  const done = task.phase === "done";
   const percent =
     task.phase === "done"
       ? 100
@@ -173,7 +180,7 @@ function TaskCard({ task, meta, Icon, onPause, onResume, onCancel }: TaskCardPro
   }, [speedHistory, task.speed]);
 
   return (
-    <article className={`task-card phase-${task.phase}`}>
+    <article className={`task-card phase-${task.phase}${done && !open ? " is-collapsed" : ""}`}>
       <div className="task-card-head">
         <span className={`task-icon ${task.phase}${meta.iconUrl ? " has-image" : ""}`}>
           {meta.iconUrl && !iconFailed ? (
@@ -233,6 +240,24 @@ function TaskCard({ task, meta, Icon, onPause, onResume, onCancel }: TaskCardPro
               onClick={() => onCancel(task.taskId)}
             >
               <X size={14} />
+            </button>
+          )}
+          {done && (
+            <button
+              type="button"
+              className="task-btn"
+              aria-expanded={open}
+              aria-label={open ? "收起步骤" : "展开步骤"}
+              title={open ? "收起步骤" : "展开步骤"}
+              onClick={() => setOpen((value) => !value)}
+            >
+              <ChevronDown
+                size={14}
+                style={{
+                  transform: open ? "rotate(180deg)" : "none",
+                  transition: "transform 0.18s ease",
+                }}
+              />
             </button>
           )}
         </div>
@@ -355,7 +380,6 @@ export function DownloadTasks({
             </button>
           );
         })}
-        <span className="tasks-count">{visible.length} 个任务</span>
       </div>
 
       {visible.length === 0 ? (

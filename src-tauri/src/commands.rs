@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     account::{self, AccountInfo, AccountList, AccountStore, DeviceCode},
+    analysis,
     curseforge::{self, CurseForgeDetail, CurseForgeFile, CurseForgeHit},
     download::{self, InstalledVersion, ManifestView, TaskProgress},
     instance::{self, InstanceOverview, InstanceResources},
@@ -13,7 +14,7 @@ use crate::{
     mirror::{self, Mirror, MirrorProbe},
     modpack, preflight,
     settings::{self, Settings},
-    system::{self, MemoryInfo},
+    system::{self, MemoryInfo, SystemInfo},
     translate, AppState,
 };
 
@@ -268,6 +269,16 @@ pub fn system_memory() -> MemoryInfo {
 }
 
 #[tauri::command]
+pub fn system_info() -> SystemInfo {
+    system::info()
+}
+
+#[tauri::command]
+pub fn disk_space(path: String) -> Option<system::DiskSpace> {
+    system::disk_space(PathBuf::from(path).as_path())
+}
+
+#[tauri::command]
 pub fn open_url(url: String) -> Result<(), String> {
     system::open_url(&url)
 }
@@ -307,18 +318,16 @@ pub async fn start_game(
     let settings = settings_of(&state);
     let http = state.http.clone();
     let accounts = state.accounts.clone();
-    let account = tauri::async_runtime::spawn_blocking(move || {
+    let account = {
+        // 锁只用于拷贝/写回，不能在 await 期间持有。
         let mut store = accounts
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        tauri::async_runtime::block_on(account::ensure_active(&http, &mut store)).map(|account| {
-            *accounts.lock().unwrap_or_else(|error| error.into_inner()) = store;
-            account
-        })
-    })
-    .await
-    .map_err(|error| format!("准备账户失败：{error}"))??;
+        let account = account::ensure_active(&http, &mut store).await?;
+        *accounts.lock().unwrap_or_else(|error| error.into_inner()) = store;
+        account
+    };
     let status = launch::launch(&app, &state.game, &settings, &account, &version_id)?;
     let _ = app.emit("game://status", &status);
     Ok(status)
@@ -464,6 +473,31 @@ pub fn instance_resources(state: State<'_, AppState>, version_id: String) -> Ins
 }
 
 #[tauri::command]
+pub fn set_resource_icon(
+    state: State<'_, AppState>,
+    version_id: String,
+    file_name: String,
+    icon_url: Option<String>,
+) -> Result<(), String> {
+    let game_dir = PathBuf::from(settings_of(&state).game_dir);
+    instance::set_resource_icon(&game_dir, &version_id, &file_name, icon_url.as_deref())
+}
+
+#[tauri::command]
+pub fn resource_install_dir(
+    state: State<'_, AppState>,
+    version_id: String,
+    kind: String,
+) -> Result<String, String> {
+    let dir = instance::resource_dir(
+        &PathBuf::from(settings_of(&state).game_dir),
+        &version_id,
+        &kind,
+    )?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 pub fn set_resource_enabled(path: String, enabled: bool) -> Result<String, String> {
     instance::set_enabled(&path, enabled)
 }
@@ -484,8 +518,27 @@ pub fn open_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<Vec<String>, String> {
-    instance::read_log(&PathBuf::from(settings_of(&state).game_dir), &name)
+pub fn read_instance_log(
+    state: State<'_, AppState>,
+    name: String,
+    version_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    let game_dir = PathBuf::from(settings_of(&state).game_dir);
+    // 隔离实例的日志在 versions/<id>/logs，未隔离/未指定时退回全局目录。
+    let root = version_id
+        .as_deref()
+        .and_then(|id| instance::game_root(&game_dir, id))
+        .unwrap_or(game_dir);
+    instance::read_log(&root, &name)
+}
+
+#[tauri::command]
+pub fn analyze_instance_log(
+    state: State<'_, AppState>,
+    version_id: String,
+) -> Result<analysis::LogAnalysis, String> {
+    let game_dir = PathBuf::from(settings_of(&state).game_dir);
+    analysis::analyze(&game_dir, &version_id)
 }
 
 #[tauri::command]
@@ -581,10 +634,11 @@ pub async fn install_loader(
 
 #[tauri::command]
 pub fn preview_modpack(
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
     path: String,
 ) -> Result<modpack::PackPreview, String> {
-    let has_key = !settings_of(&state).curseforge_api_key.trim().is_empty();
+    // MCIM 镜像不要求 API Key，预览始终可用。
+    let has_key = true;
     modpack::preview(std::path::Path::new(&path), has_key)
 }
 
@@ -593,22 +647,64 @@ pub async fn import_modpack(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
-    base_version: String,
     instance_name: Option<String>,
+    icon_url: Option<String>,
 ) -> Result<modpack::ImportReport, String> {
     let settings = settings_of(&state);
     let http = state.http.clone();
+    // 任务表用 Arc 克隆而不是借用 State：借用会跨 await 持有 State<'_, _>，
+    // 生成的 future 过不了 command 的 Send + 'static 约束。
+    let tasks = state.tasks.clone();
     let report_app = app.clone();
     let report: download::ProgressSink = std::sync::Arc::new(move |progress| {
         let _ = report_app.emit("download://progress", progress);
     });
     modpack::import(
+        &app,
+        state.inner(),
         report,
         &http,
         &settings,
         std::path::Path::new(&path),
-        &base_version,
         instance_name.as_deref(),
+        icon_url.as_deref(),
+        &tasks,
+    )
+    .await
+}
+
+/// 从下载中心安装整合包：先下载文件，再按清单要求准备游戏版本与加载器。
+#[tauri::command]
+pub async fn install_modpack_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    file_name: String,
+    sha1: Option<String>,
+    size: Option<u64>,
+    instance_name: Option<String>,
+    icon_url: Option<String>,
+) -> Result<modpack::ImportReport, String> {
+    let settings = settings_of(&state);
+    let http = state.http.clone();
+    let tasks = state.tasks.clone();
+    let report_app = app.clone();
+    let report: download::ProgressSink = std::sync::Arc::new(move |progress| {
+        let _ = report_app.emit("download://progress", progress);
+    });
+    modpack::install_from_url(
+        &app,
+        state.inner(),
+        report,
+        &http,
+        &settings,
+        &url,
+        &file_name,
+        sha1.as_deref().unwrap_or_default(),
+        size.unwrap_or(0),
+        instance_name.as_deref(),
+        icon_url.as_deref(),
+        &tasks,
     )
     .await
 }
@@ -626,9 +722,6 @@ pub async fn search_curseforge(
 ) -> Result<Vec<CurseForgeHit>, String> {
     let settings = settings_of(&state);
     let key = settings.curseforge_api_key.trim().to_owned();
-    if key.is_empty() {
-        return Err("未配置 CurseForge API Key".to_owned());
-    }
     let http = state.http.clone();
     let (hits, _) = curseforge::search(
         &http,
@@ -675,11 +768,8 @@ pub async fn curseforge_files(
 }
 
 fn curseforge_key(state: &State<'_, AppState>) -> Result<String, String> {
-    let key = settings_of(state).curseforge_api_key.trim().to_owned();
-    if key.is_empty() {
-        return Err("未配置 CurseForge API Key".to_owned());
-    }
-    Ok(key)
+    // 空 key 时由 curseforge::get_json 直接走 MCIM 公共镜像。
+    Ok(settings_of(state).curseforge_api_key.trim().to_owned())
 }
 
 /// 走 Rust 侧直接调系统默认浏览器，避开前端 ACL scope 未命中时的静默失败。
@@ -1022,6 +1112,7 @@ pub async fn install_java(app: AppHandle, feature: u32) -> Result<JavaEntry, Str
     if let Some(existing) = find_java_exe(&root) {
         if let Some(info) = java::probe(&existing) {
             emit_java_progress(&app, "done", 1, 1, 0, "Java 已安装");
+            java::invalidate();
             return Ok(JavaEntry {
                 path: info.path,
                 version: info.version,
@@ -1126,6 +1217,7 @@ pub async fn install_java(app: AppHandle, feature: u32) -> Result<JavaEntry, Str
     let _ = std::fs::remove_file(&zip_path);
 
     let info = java::probe(&exe).ok_or_else(|| "安装后的 Java 无法执行".to_owned())?;
+    java::invalidate();
     emit_java_progress(&app, "done", downloaded, total, 0, "Java 安装完成");
     Ok(JavaEntry {
         path: info.path,

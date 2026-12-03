@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod analysis;
 mod commands;
 mod curseforge;
 mod download;
@@ -233,6 +234,8 @@ pub fn run() {
             commands::probe_java,
             commands::install_java,
             commands::system_memory,
+            commands::system_info,
+            commands::disk_space,
             commands::open_url,
             commands::preflight,
             commands::repair_version,
@@ -249,11 +252,14 @@ pub fn run() {
             commands::finish_microsoft_login,
             commands::instance_overview,
             commands::instance_resources,
+            commands::resource_install_dir,
+            commands::set_resource_icon,
             commands::set_resource_enabled,
             commands::delete_resource,
             commands::delete_instance,
             commands::open_path,
             commands::read_instance_log,
+            commands::analyze_instance_log,
             commands::launch_log_tail,
             commands::set_instance_isolated,
             commands::instance_settings,
@@ -266,6 +272,7 @@ pub fn run() {
             commands::install_loader,
             commands::preview_modpack,
             commands::import_modpack,
+            commands::install_modpack_url,
             commands::search_curseforge,
             commands::curseforge_detail,
             commands::curseforge_files,
