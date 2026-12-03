@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use zip::ZipArchive;
 
 #[derive(Debug)]
@@ -171,21 +171,10 @@ pub(crate) fn main_jar_coordinate(profile: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(crate) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("创建目录失败（{}）：{error}", parent.display()))?;
-        }
-    }
-    let text = serde_json::to_string_pretty(value)
-        .map_err(|error| format!("序列化 JSON 失败（{}）：{error}", path.display()))?;
-    fs::write(path, text).map_err(|error| format!("写入 JSON 失败（{}）：{error}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
     use std::path::PathBuf;
 
@@ -409,17 +398,5 @@ mod tests {
         assert!(main_jar_coordinate(&json!({})).is_none());
         assert!(main_jar_coordinate(&json!({ "path": "" })).is_none());
         assert!(main_jar_coordinate(&json!({ "path": 42 })).is_none());
-    }
-
-    #[test]
-    fn write_json_creates_nested_dirs() {
-        let dir = temp_dir("write-json");
-        let target = dir.join("a").join("b").join("c").join("version.json");
-        let value = json!({ "id": "x", "nested": { "k": [1, 2, 3] } });
-        write_json(&target, &value).expect("write");
-        let text = fs::read_to_string(&target).expect("read back");
-        let parsed: Value = serde_json::from_str(&text).expect("parse");
-        assert_eq!(parsed, value);
-        cleanup(&dir);
     }
 }

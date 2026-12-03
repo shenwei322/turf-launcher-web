@@ -1,15 +1,13 @@
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{download, java, mirror::Mirror, settings::Settings};
+use crate::{download, mirror::Mirror, settings::Settings};
 
+mod install_forgelike;
 mod processors;
 mod profile;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const FORGE_MAVEN: &str = "https://maven.minecraftforge.net/net/minecraftforge/forge";
 const NEOFORGE_MAVEN: &str = "https://maven.neoforged.net/releases/net/neoforged/neoforge";
@@ -369,7 +367,7 @@ async fn install_profile(
     Ok(version_id)
 }
 
-/// Forge / NeoForge 没有 meta 档案，只有官方 installer：下载 jar 后以 `--installClient` 静默安装。
+/// Forge / NeoForge 没有 meta 档案，只有官方 installer：下载后自行解包并执行 processors。
 async fn install_installer(
     http: &reqwest::Client,
     settings: &Settings,
@@ -378,117 +376,18 @@ async fn install_installer(
     loader_version: &str,
     instance_name: Option<&str>,
 ) -> Result<String, String> {
-    let game_dir = Path::new(&settings.game_dir);
-    require_parent(game_dir, game_version)?;
-
-    let (url, full_version) = if loader == "forge" {
-        let prefix = format!("{game_version}-");
-        let full = if loader_version.starts_with(&prefix) {
-            loader_version.to_owned()
-        } else {
-            format!("{prefix}{loader_version}")
-        };
-        (
-            format!("{FORGE_MAVEN}/{full}/forge-{full}-installer.jar"),
-            full,
-        )
-    } else {
-        (
-            format!("{NEOFORGE_MAVEN}/{loader_version}/neoforge-{loader_version}-installer.jar"),
-            loader_version.to_owned(),
-        )
-    };
-
-    let bytes = fetch_binary(http, &url).await?;
-    let staging = game_dir.join("turf-installer");
-    fs::create_dir_all(&staging).map_err(|error| format!("创建安装目录失败：{error}"))?;
-    let jar = staging.join(format!("{loader}-{full_version}-installer.jar"));
-    fs::write(&jar, &bytes).map_err(|error| format!("写入安装器失败：{error}"))?;
-
-    let java = java::pick(&settings.java_path, required_java(game_version))?;
-    ensure_launcher_profiles(game_dir)?;
-    let jar_path = jar.clone();
-    let target_dir = game_dir.to_path_buf();
-    let java_path = java.path.clone();
-
-    let output = tokio::task::spawn_blocking(move || {
-        let mut command = Command::new(&java_path);
-        command
-            .arg("-jar")
-            .arg(&jar_path)
-            .arg("--installClient")
-            .arg(&target_dir)
-            .current_dir(&target_dir);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        command.output()
-    })
+    // 库条目用 Source::Url 直连，不经镜像；Mirror 只为满足下载接口的签名。
+    let mirror = crate::mirror::Mirror::of_kind(crate::mirror::MirrorKind::Official, settings);
+    install_forgelike::install_unpacked(
+        http,
+        &mirror,
+        settings,
+        loader,
+        game_version,
+        loader_version,
+        instance_name,
+    )
     .await
-    .map_err(|error| format!("运行安装器失败：{error}"))?
-    .map_err(|error| format!("运行安装器失败：{error}"))?;
-
-    let _ = fs::remove_file(&jar);
-
-    if !output.status.success() {
-        let _ = fs::remove_dir_all(&staging);
-        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-        text.push('\n');
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
-        return Err(format!(
-            "安装器退出码 {}：{}",
-            output
-                .status
-                .code()
-                .map(|code| code.to_string())
-                .unwrap_or_else(|| "未知".to_owned()),
-            tail(&text, 400)
-        ));
-    }
-    let _ = fs::remove_dir_all(&staging);
-
-    // installer 生成的目录名是 `<mc>-forge-<forge>`，与 maven 版本号 `<mc>-<forge>` 不同。
-    let installed = if loader == "forge" {
-        let forge = full_version
-            .strip_prefix(&format!("{game_version}-"))
-            .unwrap_or(&full_version);
-        format!("{game_version}-forge-{forge}")
-    } else {
-        format!("neoforge-{loader_version}")
-    };
-    let source = game_dir.join("versions").join(&installed);
-    if !source.join(format!("{installed}.json")).is_file() {
-        return Err(format!(
-            "安装器已结束，但没有生成 versions/{installed}，请查看安装器输出"
-        ));
-    }
-
-    let version_id = match instance_name {
-        Some(name) => {
-            let target = download::sanitize_instance(name)?;
-            if target == installed {
-                target
-            } else {
-                let dest = game_dir.join("versions").join(&target);
-                if dest.exists() {
-                    fs::remove_dir_all(&dest)
-                        .map_err(|error| format!("清理旧实例失败：{error}"))?;
-                }
-                copy_dir(&source, &dest)?;
-                let from = dest.join(format!("{installed}.json"));
-                let to = dest.join(format!("{target}.json"));
-                fs::rename(&from, &to).map_err(|error| format!("重命名实例档案失败：{error}"))?;
-                rewrite_id(&to, &target)?;
-                let _ = fs::remove_dir_all(&source);
-                target
-            }
-        }
-        None => installed,
-    };
-
-    Ok(version_id)
 }
 
 fn require_parent(game_dir: &Path, game_version: &str) -> Result<(), String> {
@@ -504,7 +403,7 @@ fn require_parent(game_dir: &Path, game_version: &str) -> Result<(), String> {
     ))
 }
 
-/// 安装器是 java 程序，按目标版本要求挑一份能跑的运行时，过低会直接抛 UnsupportedClassVersionError。
+/// processors 是 Forge 自带的 java 程序，按目标版本要求挑一份能跑的运行时，过低会直接抛 UnsupportedClassVersionError。
 fn required_java(game_version: &str) -> u32 {
     let mut parts = game_version.split('.');
     let major: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -522,50 +421,13 @@ fn required_java(game_version: &str) -> u32 {
     }
 }
 
-fn tail(text: &str, limit: usize) -> String {
+pub(crate) fn tail(text: &str, limit: usize) -> String {
     let trimmed = text.trim();
     let chars: Vec<char> = trimmed.chars().collect();
     if chars.len() <= limit {
         return trimmed.to_owned();
     }
     chars[chars.len() - limit..].iter().collect()
-}
-
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
-    fs::create_dir_all(to).map_err(|error| format!("创建目录失败：{error}"))?;
-    let entries = fs::read_dir(from).map_err(|error| format!("读取目录失败：{error}"))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let target = to.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir(&path, &target)?;
-        } else {
-            fs::copy(&path, &target).map_err(|error| format!("复制文件失败：{error}"))?;
-        }
-    }
-    Ok(())
-}
-
-fn rewrite_id(path: &Path, id: &str) -> Result<(), String> {
-    let text = fs::read_to_string(path).map_err(|error| format!("读取实例档案失败：{error}"))?;
-    let mut json: Value =
-        serde_json::from_str(&text).map_err(|error| format!("解析实例档案失败：{error}"))?;
-    if let Some(object) = json.as_object_mut() {
-        object.insert("id".to_owned(), Value::String(id.to_owned()));
-    }
-    let text = serde_json::to_string_pretty(&json)
-        .map_err(|error| format!("写入实例档案失败：{error}"))?;
-    fs::write(path, text).map_err(|error| format!("写入实例档案失败：{error}"))
-}
-
-/// Forge / NeoForge 安装器只校验 `launcher_profiles.json` 是否存在，内容不影响安装。
-fn ensure_launcher_profiles(game_dir: &Path) -> Result<(), String> {
-    let path = game_dir.join("launcher_profiles.json");
-    if path.is_file() {
-        return Ok(());
-    }
-    fs::write(&path, r#"{"profiles":{},"settings":{},"version":3}"#)
-        .map_err(|error| format!("写入 launcher_profiles.json 失败：{error}"))
 }
 
 async fn fetch_text(http: &reqwest::Client, url: &str) -> Result<String, String> {

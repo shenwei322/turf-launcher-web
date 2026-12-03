@@ -233,15 +233,6 @@ pub(crate) fn outputs_satisfied(processor: &Value, library_dir: &Path) -> bool {
     false
 }
 
-/// 逐参传递给 `Command::arg` 时不需要它，保留给需要合成单个 argv 的调用方。
-pub(crate) fn quote_if_needed(arg: &str) -> String {
-    if arg.chars().any(char::is_whitespace) && !arg.starts_with('"') {
-        format!("\"{arg}\"")
-    } else {
-        arg.to_owned()
-    }
-}
-
 pub(crate) fn classpath_for(
     processor: &Value,
     library_dir: &Path,
@@ -512,14 +503,6 @@ mod tests {
         assert!(err.contains("bogus"), "{err}");
         let processor = json!({ "jar": "g:a:1", "classpath": [42] });
         assert!(classpath_for(&processor, lib).is_err());
-    }
-
-    #[test]
-    fn quote_if_needed_rules() {
-        assert_eq!(quote_if_needed("plain"), "plain");
-        assert_eq!(quote_if_needed("C:/a b/x.jar"), "\"C:/a b/x.jar\"");
-        assert_eq!(quote_if_needed("\"C:/a b/x.jar\""), "\"C:/a b/x.jar\"");
-        assert_eq!(quote_if_needed("a\tb"), "\"a\tb\"");
     }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
