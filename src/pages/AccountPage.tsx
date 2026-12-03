@@ -458,7 +458,7 @@ export function AccountPage({ onToast, onBack }: AccountPageProps) {
           <Select
             value={typeFilter}
             options={[
-              { value: "all", label: `全部 ${accounts.length}` },
+              { value: "all", label: "全部", hint: String(accounts.length) },
               { value: "Microsoft", label: "微软" },
               { value: "离线账户", label: "离线" },
               { value: "第三方账户", label: "第三方" },
@@ -566,13 +566,6 @@ export function AccountPage({ onToast, onBack }: AccountPageProps) {
           <EmptyState label="没有匹配的账户" hint="换个关键词或切回「全部」" />
         )}
       </div>
-
-      {!detailAccount && (
-        <div className="account-note">
-          <MoreHorizontal size={14} />
-          离线用户名对应稳定 UUID；微软令牌只保存在本机账户配置中，不会写入游戏日志。
-        </div>
-      )}
 
       <Modal open={addOpen} title="添加账户" onClose={() => setAddOpen(false)} width={620}>
         <div className="account-add-tabs" data-modal-item>

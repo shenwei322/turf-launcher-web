@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import { FileText, RefreshCw, Square } from "lucide-react";
 import { BackLink } from "../components/BackLink";
-import { GrassBlock } from "../components/GrassBlock";
+import { EmptyState } from "../components/EmptyState";
+import { McVersionIcon } from "../components/McVersionIcon";
 import { loaderLabel, type RunningGame } from "../data";
 import { downloadApi, formatBytes, isDesktop } from "../lib/download";
 
@@ -11,6 +12,7 @@ interface RunningPageProps {
   onToast: (message: string) => void;
   onStop: (id: string) => void;
   onOpenLogs: (game: RunningGame) => void;
+  onRefresh: () => void;
   onBack: () => void;
 }
 
@@ -25,10 +27,38 @@ function formatElapsed(ms: number) {
   return `${seconds} 秒`;
 }
 
-export function RunningPage({ games, onToast, onStop, onOpenLogs, onBack }: RunningPageProps) {
+export function RunningPage({
+  games,
+  onToast,
+  onStop,
+  onOpenLogs,
+  onRefresh,
+  onBack,
+}: RunningPageProps) {
   const [now, setNow] = useState(() => Date.now());
   const [memory, setMemory] = useState<number | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  const refresh = async () => {
+    setNow(Date.now());
+    onRefresh();
+    if (!isDesktop() || games.length === 0) {
+      onToast(games.length ? "刷新进程状态需在桌面窗口中运行" : "没有正在运行的游戏");
+      return;
+    }
+
+    setRefreshing(true);
+    try {
+      const value = await downloadApi.gameMemory(games[0].pid).catch(() => null);
+      setMemory(value);
+      onToast(value ? `已刷新，当前占用 ${formatBytes(value)}` : "进程仍在运行，内存读取失败");
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -39,8 +69,10 @@ export function RunningPage({ games, onToast, onStop, onOpenLogs, onBack }: Runn
     if (!isDesktop() || games.length === 0) return;
     let alive = true;
     const read = () => {
+      const active = games[0];
+      if (!active) return;
       downloadApi
-        .gameMemory()
+        .gameMemory(active.pid)
         .then((value) => {
           if (alive) setMemory(value);
         })
@@ -52,7 +84,7 @@ export function RunningPage({ games, onToast, onStop, onOpenLogs, onBack }: Runn
       alive = false;
       window.clearInterval(timer);
     };
-  }, [games.length]);
+  }, [games]);
 
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -90,24 +122,22 @@ export function RunningPage({ games, onToast, onStop, onOpenLogs, onBack }: Runn
           <button
             type="button"
             className="btn outline"
-            onClick={() => {
-              setNow(Date.now());
-              onToast("已刷新进程状态");
-            }}
+            onClick={() => void refresh()}
+            disabled={refreshing}
           >
-            <RefreshCw size={15} />
+            <RefreshCw size={15} className={refreshing ? "spin" : undefined} />
             刷新
           </button>
         </div>
       </header>
 
       {games.length === 0 ? (
-        <div className="empty">没有正在运行的游戏</div>
+        <EmptyState label="没有正在运行的游戏" hint="在首页点击启动游戏后会出现在这里" />
       ) : (
         <div className="row-list">
           {games.map((game) => (
             <div className="row running-row" key={game.id}>
-              <GrassBlock size={26} />
+              <McVersionIcon size={26} version={game.versionId} />
 
               <div className="row-main">
                 <div className="row-title">

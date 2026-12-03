@@ -121,7 +121,7 @@ export function UpdateDialog({ state }: UpdateDialogProps) {
         <div className="update-cover" data-modal-item>
           <img
             src={info.coverImage}
-            alt={`Turf Launcher ${info.version} 更新封面`}
+            alt={`Glimmer ${info.version} 更新封面`}
             onError={() => setCoverFailed(true)}
           />
         </div>
@@ -130,7 +130,7 @@ export function UpdateDialog({ state }: UpdateDialogProps) {
       <section className="update-notes-card" data-modal-item>
         <header className="update-notes-head">
           <div className="update-notes-title">
-            <strong>Turf Launcher v{info.version}</strong>
+            <strong>Glimmer v{info.version}</strong>
             <span className={`update-channel-badge${info.channel === "beta" ? " beta" : ""}`}>
               {channelLabel}
             </span>

@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, type ComponentType } from "react";
 import gsap from "gsap";
 import { Activity, ChevronRight, Download, Layers, Play, Settings, UserRound } from "lucide-react";
-import { McVersionIcon } from "./McVersionIcon";
 import { PixelAvatar } from "./PixelAvatar";
 import type { PageId } from "../types";
 
@@ -63,7 +62,8 @@ export function Sidebar({
 
     const width = collapsed ? 76 : 188;
     const navPad = collapsed ? 17 : 12;
-    const brandPad = collapsed ? 14 : 7;
+    // 折叠态靠 justify-content 居中品牌图标，左边距必须归零，否则会偏右。
+    const brandPad = collapsed ? 0 : 7;
 
     if (firstRun.current) {
       firstRun.current = false;
@@ -119,10 +119,10 @@ export function Sidebar({
     <aside className={`sidebar${collapsed ? " is-collapsed" : ""}`} ref={rootRef}>
       <div className="brand" ref={brandRef}>
         <span className="brand-mark">
-          <McVersionIcon size={24} />
+          <img src="/glimmer-icon.png" alt="" width={40} height={40} />
         </span>
         <span className="brand-text" data-label>
-          <strong>Turf</strong>
+          <strong>Glimmer</strong>
           <span>Launcher</span>
         </span>
       </div>

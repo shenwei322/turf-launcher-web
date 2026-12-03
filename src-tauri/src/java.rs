@@ -30,6 +30,30 @@ pub struct JavaEntry {
     pub valid: bool,
 }
 
+/// 启动时只需要一次 Java 扫描：`probe` 要拉起 java 进程，重复扫描会明显拖慢启动。
+pub fn scan_cached() -> Vec<JavaInfo> {
+    let cache = SCAN_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some(list) = cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+    {
+        return list;
+    }
+    let list = scan();
+    *cache.lock().unwrap_or_else(|error| error.into_inner()) = Some(list.clone());
+    list
+}
+
+pub fn invalidate() {
+    if let Some(cache) = SCAN_CACHE.get() {
+        *cache.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
+}
+
+static SCAN_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<Vec<JavaInfo>>>> =
+    std::sync::OnceLock::new();
+
 pub fn scan() -> Vec<JavaInfo> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
@@ -95,7 +119,7 @@ pub fn entries(deep: bool) -> Vec<JavaEntry> {
 
 /// 首选用户指定的 java，其次挑选满足最低版本且版本号最小的一份，避免用过高版本跑老版本。
 pub fn pick(configured: &str, required: u32) -> Result<JavaInfo, String> {
-    decide(configured, required, &scan()).map(|(info, _)| info)
+    decide(configured, required, &scan_cached()).map(|(info, _)| info)
 }
 
 /// Java 选择是一条决策链，而不是一次排序：设置里指定的路径优先级最高，其次才是
@@ -254,6 +278,19 @@ fn candidates(deep: bool) -> Vec<PathBuf> {
             let root = PathBuf::from(base).join(child);
             for entry in read_dirs(&root) {
                 list.push(entry.join("bin").join("java.exe"));
+            }
+        }
+    }
+
+    // 启动器自己安装的 Temurin：<APPDATA>/com.turf.launcher/java/temurin-*/jdk-*/bin/java.exe
+    // 目录名与 tauri.conf.json 的 identifier 一致；`install_java` 就落在这里。
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let root = PathBuf::from(appdata)
+            .join("com.turf.launcher")
+            .join("java");
+        for entry in read_dirs(&root) {
+            for jdk in read_dirs(&entry) {
+                list.push(jdk.join("bin").join("java.exe"));
             }
         }
     }

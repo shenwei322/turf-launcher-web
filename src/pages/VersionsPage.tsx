@@ -5,8 +5,8 @@ import {
   ArrowLeft,
   ArrowUpDown,
   Box,
+  Check,
   ChevronRight,
-  Copy,
   Database,
   FileText,
   FolderOpen,
@@ -16,6 +16,8 @@ import {
   Layers,
   LayoutGrid,
   List,
+  LoaderCircle,
+  PackagePlus,
   Play,
   RefreshCw,
   Search,
@@ -26,18 +28,20 @@ import {
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Modal } from "../components/Modal";
 import { LaunchProgressDialog } from "../components/LaunchProgressDialog";
-import { Select } from "../components/Select";
-import type { ModpackPreview, TaskProgress } from "../lib/download";
+import { ActionIcon, CopyActionIcon } from "../components/ActionIcon";
+import type { LogAnalysis, ModpackPreview, TaskProgress } from "../lib/download";
 import type { PageId } from "../types";
 import { watchProgress } from "../lib/download";
 import { BackLink } from "../components/BackLink";
 import { useConfirm } from "../lib/confirm";
 import { EmptyState } from "../components/EmptyState";
-import { McVersionIcon } from "../components/McVersionIcon";
+import { InstanceIcon } from "../components/InstanceIcon";
 import { Toggle } from "../components/Toggle";
 import {
   downloadApi,
   formatBytes,
+  formatEta,
+  formatSpeed,
   isDesktop,
   toLoader,
   watchGameLog,
@@ -103,6 +107,77 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/// 导入步骤与后端 phase 一一对应。CurseForge 包多一段「解析清单」，mrpack 用不到。
+type ImportStepId = "resolve" | "download" | "extract" | "done";
+
+interface ImportStep {
+  id: ImportStepId;
+  label: string;
+  hint: string;
+}
+
+const IMPORT_STEPS: ImportStep[] = [
+  { id: "resolve", label: "解析清单", hint: "把文件 ID 换成下载地址" },
+  { id: "download", label: "下载文件", hint: "按清单落位到实例目录" },
+  { id: "extract", label: "释放覆盖", hint: "解压 overrides 覆盖文件" },
+  { id: "done", label: "写入实例", hint: "标记隔离实例并刷新列表" },
+];
+
+const STEP_OF_PHASE: Record<string, ImportStepId> = {
+  resolve: "resolve",
+  download: "download",
+  extract: "extract",
+  done: "done",
+};
+
+const FORMAT_LABEL: Record<string, string> = {
+  mrpack: "Modrinth",
+  curseforge: "CurseForge",
+};
+
+/// 与后端 `pack_instance_name` 保持同一套清洗规则：整合包名里的路径符号换成 `-`，
+/// 去尾部点与空格，保留名退回带后缀的名字，避免进度任务 id 对不上。
+function packInstanceName(raw: string) {
+  let name = raw
+    .replace(/[\\/:*?"<>|]/g, "-")
+    .trim()
+    .replace(/[. ]+$/, "")
+    .trim();
+  if (!name) name = "整合包";
+  // 与后端一致：给保留名后缀 `-pack` 留 5 个字符。
+  if (name.length > 58) name = name.slice(0, 58);
+  const stem = name.split(".")[0].toUpperCase();
+  const reserved =
+    ["CON", "PRN", "AUX", "NUL"].includes(stem) || /^(COM|LPT)[0-9]$/.test(stem);
+  return reserved ? `${name}-pack` : name;
+}
+
+/// 与后端导入时的命名规则一致：撞名时依次尝试 -2、-3。
+function uniqueInstanceName(name: string, list: InstalledVersion[]) {
+  const base = packInstanceName(name);
+  const taken = new Set(list.map((entry) => entry.id));
+  if (!taken.has(base)) return base;
+  for (let index = 2; index < 1000; index += 1) {
+    const candidate = `${base}-${index}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return base;
+}
+
+/// 解压阶段没有字节总量，退回按条目数估进度，避免进度条在第二阶段直接归零。
+function importPercent(progress: TaskProgress | null) {
+  if (!progress) return 0;
+  if (progress.phase === "done") return 100;
+  const ratio =
+    progress.totalBytes > 0
+      ? progress.doneBytes / progress.totalBytes
+      : progress.totalFiles > 0
+        ? progress.doneFiles / progress.totalFiles
+        : 0;
+  return Math.max(0, Math.min(100, ratio * 100));
+}
+
+
 interface VersionsPageProps {
   onToast: (message: string) => void;
   onLaunched: (versionId: string, loader: Loader, status: GameStatus) => void;
@@ -130,10 +205,14 @@ export function VersionsPage({
   const [packForm, setPackForm] = useState<{
     path: string;
     preview: ModpackPreview;
-    base: string;
     name: string;
     busy: boolean;
+    /// 导入期间等于后端任务 id（就是实例 id），用来把进度事件过滤到本次导入。
+    taskId: string;
+    error: string;
+    finished: boolean;
   } | null>(null);
+  const importCancelled = useRef(false);
   const [effective, setEffective] = useState<{
     memoryMb: number;
     javaPath: string;
@@ -144,12 +223,15 @@ export function VersionsPage({
     javaArgs: "",
   });
   const [resources, setResources] = useState<InstanceResources>(EMPTY);
+  const [analysis, setAnalysis] = useState<LogAnalysis | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [stage, setStage] = useState<GameStage | null>(null);
   const [launchStep, setLaunchStep] = useState(0);
   const [logName, setLogName] = useState("latest.log");
+  const [logsCopied, setLogsCopied] = useState(false);
   const [gameDir, setGameDir] = useState("");
   /// 实例列表排序：最近修改 / 名称升序 / 名称降序。
   const [sortBy, setSortBy] = useState<"recent" | "name" | "name-desc">("recent");
@@ -164,6 +246,7 @@ export function VersionsPage({
   const vtabsRef = useRef<HTMLElement>(null);
   const pendingInstance = useRef(readHash().instance);
   const listFirstRun = useRef(true);
+  const logsCopiedTimer = useRef<number | null>(null);
   const { confirm, dialog: confirmDialog } = useConfirm();
 
   const current = installed.find((entry) => entry.id === selected) ?? installed[0];
@@ -373,10 +456,13 @@ export function VersionsPage({
 
   useEffect(() => {
     if (!packForm?.busy) return;
+    const taskId = packForm.taskId;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     watchProgress((event) => {
-      if (!disposed) setImportProgress(event);
+      // 同一时刻可能还有别的下载任务在跑，进度只认本次导入的任务 id。
+      if (disposed || event.taskId !== taskId) return;
+      setImportProgress(event);
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -385,7 +471,8 @@ export function VersionsPage({
       disposed = true;
       unlisten?.();
     };
-  }, [packForm?.busy]);
+  }, [packForm?.busy, packForm?.taskId]);
+
   const previewPack = useCallback(
     async (path: string) => {
       try {
@@ -394,9 +481,11 @@ export function VersionsPage({
         setPackForm({
           path,
           preview,
-          base: installed[0]?.id ?? "",
-          name: preview.name,
+          name: uniqueInstanceName(preview.name, installed),
           busy: false,
+          taskId: "",
+          error: "",
+          finished: false,
         });
       } catch (error) {
         onToast(errorText(error));
@@ -422,31 +511,65 @@ export function VersionsPage({
   // 拖入的整合包由 App 转交，这里直接进预览。
   useEffect(() => {
     if (!droppedPack) return;
+    // 导入进行中再拖入会把表单换掉、丢掉正在跑的任务的进度，先拦住。
+    if (packForm?.busy) {
+      onToast("已有整合包正在导入，完成后再拖入新的");
+      onDropConsumed?.();
+      return;
+    }
     // previewPack 内部先 await 再 setState，不是同步级联渲染。
     // eslint-disable-next-line react/set-state-in-effect
     void previewPack(droppedPack);
     onDropConsumed?.();
-  }, [droppedPack, previewPack, onDropConsumed]);
+  }, [droppedPack, previewPack, onDropConsumed, packForm?.busy, onToast]);
+
+  const cancelImport = () => {
+    if (!packForm?.busy) return;
+    importCancelled.current = true;
+    const taskId = packForm.taskId;
+    downloadApi.cancelImport(taskId).catch((error) => onToast(errorText(error)));
+  };
 
   const runImport = () => {
-    // 拖入时实例列表可能还没加载完，base 用已装列表的第一个兜底。
-    const base = packForm?.base || installed[0]?.id || "";
-    if (!packForm || !base || packForm.busy) return;
-    setPackForm({ ...packForm, busy: true });
+    if (!packForm || packForm.busy) return;
+    // 基础版本由后端按清单自动准备；这里只把实例名算好，用于过滤进度事件。
+    const name = packForm.name.trim() || uniqueInstanceName(packForm.preview.name, installed);
+
+    importCancelled.current = false;
+    setImportProgress(null);
+    setPackForm({ ...packForm, busy: true, taskId: name, error: "", finished: false });
     downloadApi
-      .importModpack(packForm.path, base, packForm.name.trim() || undefined)
+      .importModpack(packForm.path, name)
       .then((report) => {
-        onToast(
-          `已导入 ${report.instanceId}（${report.files} 个文件${
-            report.skipped > 0 ? `，跳过 ${report.skipped} 个可选` : ""
-          }）`
+        setPackForm((form) =>
+          form ? { ...form, busy: false, finished: true, error: "" } : form
         );
-        setPackForm(null);
-        void refresh();
+        const skippedNote =
+          report.skipped > 0
+            ? `，跳过 ${report.skipped} 个${
+                report.skippedFiles.length
+                  ? `（${report.skippedFiles.slice(0, 3).join("、")}${
+                      report.skippedFiles.length > 3 ? " 等" : ""
+                    }）`
+                  : ""
+              }`
+            : "";
+        onToast(
+          `已导入 ${report.instanceId}（${report.files} 个文件，${report.overrides} 个覆盖文件${skippedNote}）`
+        );
+        void refresh().then(() => {
+          setSelected(report.instanceId);
+          setView("detail");
+        });
       })
       .catch((error) => {
-        onToast(errorText(error));
-        setPackForm((form) => (form ? { ...form, busy: false } : form));
+        const cancelled = importCancelled.current;
+        setPackForm((form) =>
+          form
+            ? { ...form, busy: false, error: cancelled ? "已取消导入" : errorText(error) }
+            : form
+        );
+        if (!cancelled) onToast(errorText(error));
       });
   };
   const launch = () => {
@@ -566,9 +689,25 @@ export function VersionsPage({
     if (view) view.scrollTop = view.scrollHeight;
   }, [tab, resources.logs]);
 
+  useEffect(
+    () => () => {
+      if (logsCopiedTimer.current !== null) window.clearTimeout(logsCopiedTimer.current);
+    },
+    []
+  );
+
   const copyLogs = async () => {
-    await navigator.clipboard.writeText(resources.logs.join("\n"));
-    onToast("已复制当前日志");
+    try {
+      await navigator.clipboard.writeText(resources.logs.join("\n"));
+      onToast("已复制当前日志");
+      setLogsCopied(true);
+      // 比 CopyActionIcon 的内部复位略晚：父级必须把 copied 落回 false，
+      // 下一次点击才有 false→true 的跳变可触发形变。
+      if (logsCopiedTimer.current !== null) window.clearTimeout(logsCopiedTimer.current);
+      logsCopiedTimer.current = window.setTimeout(() => setLogsCopied(false), 950);
+    } catch (error) {
+      onToast(`复制失败：${errorText(error)}`);
+    }
   };
 
   const refreshAll = () => {
@@ -583,10 +722,22 @@ export function VersionsPage({
   const changeLog = async (name: string) => {
     setLogName(name);
     try {
-      const lines = await downloadApi.readInstanceLog(name);
+      const lines = await downloadApi.readInstanceLog(name, currentId || undefined);
       setResources((previous) => ({ ...previous, logs: lines }));
     } catch (error) {
       onToast(errorText(error));
+    }
+  };
+
+  const runAnalysis = async () => {
+    if (!currentId || analyzing) return;
+    setAnalyzing(true);
+    try {
+      setAnalysis(await downloadApi.analyzeLog(currentId));
+    } catch (error) {
+      onToast(errorText(error));
+    } finally {
+      setAnalyzing(false);
     }
   };
 
@@ -753,7 +904,7 @@ export function VersionsPage({
                 className="inst-bar-note"
                 title={gameDir ? `${gameDir}\\mods` : undefined}
               >
-                全局 mods 目录 · 所有实例共享
+                实例独立目录 · 仅当前实例使用
               </span>
             )}
             <span className="inst-bar-count">
@@ -764,7 +915,16 @@ export function VersionsPage({
         <div className="row-list">
           {visible.map((file) => (
             <div className="row pack-row" key={file.id}>
-              <span className="mod-mark">{file.name.slice(0, 1).toUpperCase()}</span>
+              {file.iconUrl ? (
+                <img
+                  className="res-file-icon"
+                  src={file.iconUrl}
+                  alt=""
+                  loading="lazy"
+                />
+              ) : (
+                <span className="mod-mark">{file.name.slice(0, 1).toUpperCase()}</span>
+              )}
               <div className="row-main">
                 <div className="row-title">
                   {file.name}
@@ -866,8 +1026,17 @@ export function VersionsPage({
                   </button>
                 ))}
                 <button type="button" className="btn outline" onClick={copyLogs}>
-                  <Copy size={14} />
+                  <CopyActionIcon copied={logsCopied} />
                   复制
+                </button>
+                <button
+                  type="button"
+                  className="btn outline"
+                  onClick={() => void runAnalysis()}
+                  disabled={analyzing}
+                >
+                  <Search size={14} />
+                  {analyzing ? "分析中…" : "分析日志"}
                 </button>
               </div>
             </div>
@@ -884,6 +1053,46 @@ export function VersionsPage({
               ))}
               {resources.logs.length === 0 && <div className="log-empty">还没有可读取的日志</div>}
             </div>
+            <Modal
+              open={analysis !== null}
+              title="日志分析"
+              onClose={() => setAnalysis(null)}
+              width={640}
+            >
+              {analysis && (
+                <div className="log-analysis">
+                  <div className="log-analysis-meta">
+                    来源 {analysis.source} · 扫描 {analysis.scanned} 行
+                  </div>
+                  {analysis.issues.length === 0 ? (
+                    <p className="import-hint">未发现明显问题。</p>
+                  ) : (
+                    <div className="log-analysis-list">
+                      {analysis.issues.map((issue) => (
+                        <div
+                          className={`log-issue ${issue.severity}`}
+                          key={`${issue.title}-${issue.line}`}
+                        >
+                          <div className="log-issue-head">
+                            <strong>{issue.title}</strong>
+                            <span className={`badge ${issue.severity}`}>
+                              {issue.severity === "error"
+                                ? "错误"
+                                : issue.severity === "warn"
+                                  ? "警告"
+                                  : "信息"}
+                            </span>
+                          </div>
+                          <p>{issue.suggestion}</p>
+                          <code title={issue.detail}>{issue.detail}</code>
+                          <span className="log-issue-line">第 {issue.line} 行</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Modal>
           </>
         );
       case "settings":
@@ -920,6 +1129,15 @@ export function VersionsPage({
                       : "读取中…"}
                   </span>
                 </div>
+              </div>
+              <div className="inst-isolate-row">
+                <div className="inst-isolate-text">
+                  <strong>资源目录</strong>
+                  <span>
+                    所有实例的 mod、资源包、光影、存档与配置固定存放在 versions/{currentId}；原版库与资源文件共享。
+                  </span>
+                </div>
+                <span className="badge">独立</span>
               </div>
               <button
                 type="button"
@@ -1064,7 +1282,7 @@ export function VersionsPage({
                   disabled={launching}
                   onClick={launch}
                 >
-                  <Play size={14} />
+                  <ActionIcon active={launching} busy={LoaderCircle} idle={Play} />
                   启动游戏
                 </button>
                 <button type="button" className="btn outline" onClick={() => goTab("settings")}>
@@ -1077,7 +1295,7 @@ export function VersionsPage({
                   disabled={!currentId || checking}
                   onClick={() => void checkIntegrity()}
                 >
-                  <RefreshCw size={14} className={checking ? "spin" : undefined} />
+                  <ActionIcon active={checking} busy={LoaderCircle} idle={RefreshCw} />
                   检查资源完整性
                 </button>
                 <button
@@ -1203,88 +1421,203 @@ export function VersionsPage({
     });
   };
 
-  const importDialog = packForm && (
-        <Modal open title="导入整合包" onClose={() => setPackForm(null)} width={560}>
-          <div className="inst-override">
-            <div className="detail-rows">
-              <div className="detail-row">
-                <span>格式</span>
-                <span>{packForm.preview.format}</span>
+  const importDialog = packForm
+    ? (() => {
+        const preview = packForm.preview;
+        const steps =
+          preview.format === "curseforge"
+            ? IMPORT_STEPS
+            : IMPORT_STEPS.filter((step) => step.id !== "resolve");
+        const activeStep = importProgress ? STEP_OF_PHASE[importProgress.phase] ?? "" : "";
+        const activeIndex = steps.findIndex((step) => step.id === activeStep);
+        const percent = importPercent(importProgress);
+        const name = packForm.name.trim();
+        const canStart = !packForm.busy && preview.importable;
+        const eta =
+          importProgress && importProgress.speed > 0 && importProgress.totalBytes > 0
+            ? formatEta(
+                Math.max(0, importProgress.totalBytes - importProgress.doneBytes),
+                importProgress.speed
+              )
+            : "";
+
+        return (
+          <Modal
+            open
+            title="导入整合包"
+            onClose={() => setPackForm(null)}
+            width={600}
+            closable={!packForm.busy}
+          >
+            <div className="import-panel">
+              <div className="import-summary">
+                <div className="import-summary-head">
+                  <span className={`import-format ${preview.format}`}>
+                    {FORMAT_LABEL[preview.format] ?? preview.format}
+                  </span>
+                  <strong className="import-title">{preview.name}</strong>
+                </div>
+                <div className="import-sub">
+                  版本 {preview.version || "未声明"} · 游戏 {preview.gameVersion || "未声明"} ·
+                  加载器 {preview.loader || "原版"}
+                </div>
+                <div className="import-facts">
+                  <span>
+                    <strong>{preview.files}</strong> 个清单文件
+                  </span>
+                  <span>
+                    <strong>{preview.overrides}</strong> 个覆盖文件
+                  </span>
+                </div>
               </div>
-              <div className="detail-row">
-                <span>名称 / 版本</span>
-                <span>
-                  {packForm.preview.name} · {packForm.preview.version}
-                </span>
-              </div>
-              <div className="detail-row">
-                <span>游戏版本 / 加载器</span>
-                <span>
-                  {packForm.preview.gameVersion || "未声明"} ·{" "}
-                  {packForm.preview.loader || "原版"}
-                </span>
-              </div>
-              <div className="detail-row">
-                <span>文件数</span>
-                <span>{packForm.preview.files}</span>
+
+              {!packForm.busy && !packForm.finished && (
+                <div className="import-form">
+                  <p className="import-hint">
+                    将按整合包要求自动安装
+                    {preview.gameVersion ? ` 游戏 ${preview.gameVersion}` : "对应游戏版本"}
+                    {preview.loader ? ` 与 ${preview.loader}` : ""}
+                    （已安装时直接复用），实例名 {name || "整合包"}。
+                  </p>
+                </div>
+              )}
+
+              {(packForm.busy || packForm.finished || !!packForm.error) && (
+                <div className="import-steps">
+                  {steps.map((step, index) => {
+                    const state = packForm.finished
+                      ? "done"
+                      : packForm.error
+                        ? index < activeIndex
+                          ? "done"
+                          : index === activeIndex
+                            ? "failed"
+                            : "idle"
+                        : activeIndex < 0
+                          ? "idle"
+                          : index < activeIndex
+                            ? "done"
+                            : index === activeIndex
+                              ? "active"
+                              : "idle";
+                    return (
+                      <div className={`import-step ${state}`} key={step.id}>
+                        <span className="import-step-mark">
+                          {state === "done" ? <Check size={11} strokeWidth={2.6} /> : null}
+                          {state === "active" ? (
+                            <LoaderCircle size={11} className="import-spin" />
+                          ) : null}
+                          {state === "failed" ? "!" : null}
+                          {state === "idle" ? index + 1 : null}
+                        </span>
+                        <div className="import-step-text">
+                          <strong>{step.label}</strong>
+                          <span>{step.hint}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {packForm.busy && (
+                <div className="import-progress">
+                  <div className="import-track">
+                    <span style={{ width: `${percent}%` }} />
+                  </div>
+                  <div className="import-meta">
+                    <strong>{Math.round(percent)}%</strong>
+                    <span>
+                      {importProgress
+                        ? `${importProgress.doneFiles}/${importProgress.totalFiles} 个文件`
+                        : "等待后端…"}
+                    </span>
+                    {importProgress && importProgress.totalBytes > 0 && (
+                      <span>
+                        {formatBytes(importProgress.doneBytes)} /{" "}
+                        {formatBytes(importProgress.totalBytes)}
+                      </span>
+                    )}
+                    {importProgress && importProgress.speed > 0 && (
+                      <span>{formatSpeed(importProgress.speed)}</span>
+                    )}
+                    {eta && <span>剩余 {eta}</span>}
+                  </div>
+                  {importProgress?.message && (
+                    <div className="import-current">{importProgress.message}</div>
+                  )}
+                </div>
+              )}
+
+              {packForm.finished && (
+                <div className="import-done">
+                  <span className="import-done-mark">
+                    <Check size={13} strokeWidth={2.6} />
+                  </span>
+                  <span>导入完成，正在打开实例详情</span>
+                </div>
+              )}
+
+              {packForm.error && (
+                <div className="import-error">
+                  <Info size={14} />
+                  <span>{packForm.error}</span>
+                </div>
+              )}
+
+              {!packForm.busy && !packForm.finished && (
+                <>
+                  {!preview.importable && (
+                    <div className="import-hint">
+                      {preview.requiresApiKey
+                        ? "CurseForge 整合包将通过 MCIM 公共镜像导入。"
+                        : "该格式只能识别，暂不支持导入。"}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="import-actions">
+                {packForm.finished ? (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => setPackForm(null)}
+                  >
+                    完成
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn plain"
+                      onClick={packForm.busy ? cancelImport : () => setPackForm(null)}
+                    >
+                      {packForm.busy ? "取消导入" : "关闭"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={!canStart}
+                      onClick={runImport}
+                    >
+                      <ActionIcon
+                        active={packForm.busy}
+                        busy={LoaderCircle}
+                        idle={PackagePlus}
+                        done={Check}
+                      />
+                      {packForm.busy ? "正在导入" : "开始导入"}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
-            <label>
-              <span>实例名称</span>
-              <input
-                className="input"
-                value={packForm.name}
-                onChange={(event) =>
-                  setPackForm((form) =>
-                    form ? { ...form, name: event.target.value } : form
-                  )
-                }
-              />
-            </label>
-            <label>
-              <span>基础版本（必须已安装）</span>
-              <Select
-                value={packForm.base || installed[0]?.id || ""}
-                options={installed.map((entry) => ({
-                  value: entry.id,
-                  label: `${entry.id} · ${entry.loader}`,
-                }))}
-                onChange={(value) =>
-                  setPackForm((form) => (form ? { ...form, base: value } : form))
-                }
-                ariaLabel="基础版本"
-              />
-            </label>
-            {packForm.busy && importProgress && (
-              <div className="detail-row">
-                <span>下载中</span>
-                <span>
-                  {importProgress.doneFiles}/{importProgress.totalFiles} 个文件 ·{" "}
-                  {formatBytes(importProgress.doneBytes)} / {formatBytes(importProgress.totalBytes)}
-                </span>
-              </div>
-            )}            {!packForm.preview.importable && (
-              <div className="inst-hint">
-                {packForm.preview.requiresApiKey
-                  ? "CurseForge 整合包需要先在「设置 → 下载与网络」填写 curseforgeApiKey。"
-                  : "该格式只能识别，暂不支持导入。"}
-              </div>
-            )}
-            <button
-              type="button"
-              className="btn primary"
-              disabled={
-                packForm.busy ||
-                !(packForm.base || installed[0]?.id) ||
-                !packForm.preview.importable
-              }
-              onClick={runImport}
-            >
-              {packForm.busy ? "正在导入…" : "开始导入"}
-            </button>
-          </div>
-        </Modal>
-  );
+          </Modal>
+        );
+      })()
+    : null;
+
 
   if (view === "detail" && currentId) {
     return (
@@ -1300,7 +1633,12 @@ export function VersionsPage({
             <ArrowLeft size={17} />
           </button>
           <span className="inst-detail-icon">
-            <McVersionIcon size={40} version={currentId} />
+            <InstanceIcon
+              size={48}
+              version={currentId}
+              iconUrl={overview?.iconUrl}
+              loader={overview?.loader}
+            />
           </span>
           <div className="inst-detail-title">
             <h1>{currentId}</h1>
@@ -1315,7 +1653,7 @@ export function VersionsPage({
               disabled={loading}
               onClick={refreshAll}
             >
-              <RefreshCw size={16} className={loading ? "spin" : undefined} />
+              <ActionIcon active={loading} busy={LoaderCircle} idle={RefreshCw} />
             </button>
             <button
               type="button"
@@ -1323,7 +1661,7 @@ export function VersionsPage({
               disabled={launching}
               onClick={launch}
             >
-              <Play size={15} />
+              <ActionIcon active={launching} busy={LoaderCircle} idle={Play} />
               {launching ? "正在启动" : "启动游戏"}
             </button>
             <button
@@ -1391,7 +1729,10 @@ export function VersionsPage({
       <header className="page-head">
         <div>
           <BackLink onBack={onBack} />
-          <h1 className="page-title">实例管理</h1>
+          <h1 className="page-title">
+            <Layers className="page-title-icon" size={22} />
+            实例管理
+          </h1>
           <p className="page-sub">共 {installed.length} 个本地版本</p>
         </div>
         <div className="head-actions">
@@ -1437,6 +1778,7 @@ export function VersionsPage({
         </div>
         <div className="inst-toolbar-end">
           <button type="button" className="btn outline" onClick={() => void pickModpack()}>
+            <PackagePlus size={15} />
             导入整合包
           </button>
           <button
@@ -1490,7 +1832,12 @@ export function VersionsPage({
             >
               <span className="inst-tile-top">
                 <span className="inst-tile-icon">
-                  <McVersionIcon size={34} version={entry.id} />
+                  <InstanceIcon
+                    size={48}
+                    version={entry.id}
+                    iconUrl={entry.iconUrl}
+                    loader={entry.loader}
+                  />
                 </span>
                 <span className="inst-tile-name" title={entry.id}>
                   {entry.id}
@@ -1514,7 +1861,8 @@ export function VersionsPage({
                     launchEntry(entry);
                   }}
                 >
-                  <Play size={13} fill="currentColor" />
+                  <Play size={12} fill="currentColor" />
+                  启动
                 </span>
               </span>
             </button>
@@ -1531,7 +1879,12 @@ export function VersionsPage({
               onContextMenu={(event) => openMenu(event, entry)}
             >
               <span className="inst-row-icon">
-                <McVersionIcon size={26} version={entry.id} />
+                <InstanceIcon
+                  size={40}
+                  version={entry.id}
+                  iconUrl={entry.iconUrl}
+                  loader={entry.loader}
+                />
               </span>
               <span className="inst-row-main">
                 <strong>{entry.id}</strong>

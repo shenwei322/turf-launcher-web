@@ -26,3 +26,7 @@ src-tauri/gen
 *.njsproj
 *.sln
 *.sw?
+
+# 自建更新服务
+server/data
+.memory/

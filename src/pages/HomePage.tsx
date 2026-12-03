@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import { Check, ChevronsUpDown, Megaphone, Play } from "lucide-react";
 import { LaunchProgressDialog } from "../components/LaunchProgressDialog";
-import { McVersionIcon } from "../components/McVersionIcon";
+import { InstanceIcon } from "../components/InstanceIcon";
 import { Modal } from "../components/Modal";
 import { PixelAvatar } from "../components/PixelAvatar";
 import { Select } from "../components/Select";
@@ -33,6 +33,7 @@ interface Entry {
   loader: Loader;
   note: string;
   date: string;
+  iconUrl: string | null;
 }
 
 const keyOf = (id: string, loader: string) => `${id}:${loader}`;
@@ -116,6 +117,7 @@ export function HomePage({
           loader: toLoader(version.loader),
           note: "本地",
           date: formatDate(version.modified),
+          iconUrl: version.iconUrl ?? null,
         }));
         setEntries(list);
         setSelected(list.length ? keyOf(list[0].id, list[0].loader) : "");
@@ -341,7 +343,11 @@ export function HomePage({
     <div className="page" ref={rootRef}>
       <header className="page-head">
         <div>
-          <h1 className="page-title">启动游戏</h1>
+          <h1 className="page-title">
+            <Play className="page-title-icon" size={22} />
+            启动游戏
+          </h1>
+          <p className="page-sub">选择实例并启动游戏</p>
         </div>
       </header>
 
@@ -422,7 +428,12 @@ export function HomePage({
 
       <div className="launch-bar card">
         <div className="launch-left">
-          <McVersionIcon size={46} version={selected} />
+          <InstanceIcon
+            size={56}
+            version={selected}
+            iconUrl={current?.iconUrl}
+            loader={current?.loader}
+          />
           <div className="launch-version">
             <Select
               value={selected}

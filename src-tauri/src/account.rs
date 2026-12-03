@@ -28,6 +28,8 @@ pub struct AccountRecord {
     pub info: AccountInfo,
     pub access_token: String,
     pub refresh_token: String,
+    /// 第三方认证服务地址，仅“第三方账户”使用。
+    pub server: String,
 }
 
 impl Default for AccountRecord {
@@ -42,6 +44,7 @@ impl Default for AccountRecord {
             },
             access_token: String::new(),
             refresh_token: String::new(),
+            server: String::new(),
         }
     }
 }
@@ -87,6 +90,8 @@ pub struct LaunchAccount {
     pub uuid: String,
     pub access_token: String,
     pub account_type: String,
+    /// 第三方 Yggdrasil 服务根地址；非空时启动注入 authlib-injector。
+    pub server: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -155,6 +160,25 @@ pub fn offline_uuid(username: &str) -> String {
     )
 }
 
+fn normalize_uuid(value: &str) -> Result<String, String> {
+    let hex: String = value
+        .chars()
+        .filter(|char| *char != '-')
+        .collect::<String>()
+        .to_lowercase();
+    if hex.len() != 32 || !hex.chars().all(|char| char.is_ascii_hexdigit()) {
+        return Err("UUID 需为 32 位十六进制或标准 36 位格式".to_owned());
+    }
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
 pub fn offline(username: &str) -> AccountRecord {
     let username = username.trim();
     let username = if username.is_empty() {
@@ -198,6 +222,73 @@ pub fn add_offline(store: &mut AccountStore, username: &str) -> Result<AccountIn
     Ok(info)
 }
 
+/// 离线账户改用户名时 UUID 会跟着重算（沿用 OfflinePlayer 算法），
+/// 显式传入 UUID 则覆盖；正版账户的 UUID 由 Mojang 决定，只允许改本地显示名。
+pub fn update(
+    store: &mut AccountStore,
+    id: &str,
+    username: Option<&str>,
+    uuid: Option<&str>,
+) -> Result<AccountInfo, String> {
+    let index = store
+        .accounts
+        .iter()
+        .position(|account| account.info.id == id)
+        .ok_or_else(|| "账户不存在".to_owned())?;
+
+    let current = store.accounts[index].info.clone();
+    let offline = current.account_type == "离线账户";
+
+    let name = username
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    if let Some(value) = name.as_deref() {
+        let length = value.chars().count();
+        if !(3..=16).contains(&length) {
+            return Err("用户名需为 3-16 个字符".to_owned());
+        }
+    }
+
+    let custom = uuid
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(normalize_uuid)
+        .transpose()?;
+    if custom.is_some() && !offline {
+        return Err("正版账户的 UUID 由 Mojang 决定，无法修改".to_owned());
+    }
+
+    let next_name = name.clone().unwrap_or_else(|| current.username.clone());
+    let next_uuid = match (&custom, offline) {
+        (Some(value), _) => value.clone(),
+        (None, true) if name.is_some() => offline_uuid(&next_name),
+        _ => current.uuid.clone(),
+    };
+    let next_id = if offline {
+        format!("offline:{next_uuid}")
+    } else {
+        current.id.clone()
+    };
+
+    if store
+        .accounts
+        .iter()
+        .any(|account| account.info.id == next_id && account.info.id != current.id)
+    {
+        return Err("该 UUID 已被其他账户占用".to_owned());
+    }
+
+    store.accounts[index].info.username = next_name;
+    store.accounts[index].info.uuid = next_uuid;
+    store.accounts[index].info.id = next_id.clone();
+    if store.active_id == current.id {
+        store.active_id = next_id;
+    }
+    save(store)?;
+    Ok(store.accounts[index].info.clone())
+}
+
 pub fn select(store: &mut AccountStore, id: &str) -> Result<(), String> {
     if !store.accounts.iter().any(|account| account.info.id == id) {
         return Err("账户不存在".to_owned());
@@ -234,14 +325,112 @@ pub fn active(store: &AccountStore) -> LaunchAccount {
             uuid: account.info.uuid.clone(),
             access_token: account.access_token.clone(),
             account_type: account.info.account_type.clone(),
+            server: account.server.clone(),
         },
         None => LaunchAccount {
             username: "Player".to_owned(),
             uuid: offline_uuid("Player"),
             access_token: String::new(),
             account_type: "离线账户".to_owned(),
+            server: String::new(),
         },
     }
+}
+
+/// 第三方 Yggdrasil：地址拼接与响应解析抽成纯函数，登录流程只做编排。
+fn authlib_endpoint(server: &str, path: &str) -> String {
+    format!("{}/authserver/{path}", server.trim().trim_end_matches('/'))
+}
+
+#[derive(Clone, Deserialize)]
+struct AuthlibProfile {
+    id: String,
+    name: String,
+}
+
+#[derive(Clone, Deserialize)]
+struct AuthlibToken {
+    #[serde(rename = "accessToken")]
+    access_token: String,
+    #[serde(rename = "selectedProfile", default)]
+    selected_profile: Option<AuthlibProfile>,
+    #[serde(rename = "availableProfiles", default)]
+    available_profiles: Vec<AuthlibProfile>,
+}
+
+fn parse_authlib(text: &str) -> Result<(String, AuthlibProfile), String> {
+    let token: AuthlibToken =
+        serde_json::from_str(text).map_err(|error| format!("解析认证响应失败：{error}"))?;
+    let profile = token
+        .selected_profile
+        .clone()
+        .or_else(|| token.available_profiles.first().cloned())
+        .ok_or("该账户没有可用的角色")?;
+    Ok((token.access_token, profile))
+}
+
+fn authlib_error(text: &str, status: reqwest::StatusCode) -> String {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|json| {
+            json.get("errorMessage")
+                .or_else(|| json.get("error"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("认证失败：HTTP {status}"))
+}
+
+/// 以 Yggdrasil 协议登录第三方服务并写入账户；同 UUID 的旧记录会被替换。
+pub async fn add_authlib(
+    store: &mut AccountStore,
+    http: &reqwest::Client,
+    server: &str,
+    username: &str,
+    password: &str,
+) -> Result<AccountInfo, String> {
+    let endpoint = authlib_endpoint(server, "authenticate");
+    let body = serde_json::json!({
+        "agent": { "name": "Minecraft", "version": 1 },
+        "username": username,
+        "password": password,
+        "requestUser": false,
+    });
+    let response = http
+        .post(&endpoint)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|error| format!("连接认证服务器失败：{error}"))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|error| format!("读取认证响应失败：{error}"))?;
+    if !status.is_success() {
+        return Err(authlib_error(&text, status));
+    }
+    let (access_token, profile) = parse_authlib(&text)?;
+    let uuid = normalize_uuid(&profile.id).unwrap_or(profile.id);
+    let id = format!("authlib:{uuid}");
+
+    let info = AccountInfo {
+        id: id.clone(),
+        username: profile.name,
+        uuid,
+        account_type: "第三方账户".to_owned(),
+        expires_at: 0,
+    };
+    store.accounts.retain(|account| account.info.id != id);
+    store.active_id = id.clone();
+    store.accounts.push(AccountRecord {
+        info: info.clone(),
+        access_token,
+        refresh_token: String::new(),
+        server: server.trim().to_owned(),
+    });
+    save(store)?;
+    Ok(info)
 }
 
 async fn json_request<T: DeserializeOwned>(
@@ -486,6 +675,7 @@ pub async fn ensure_active(
         info: info.info,
         access_token: info.access_token,
         refresh_token,
+        ..AccountRecord::default()
     };
     save(store)?;
     Ok(active(store))
@@ -512,7 +702,60 @@ pub async fn add_device_account(
         info: pending.info,
         access_token: pending.access_token,
         refresh_token: pending.refresh_token,
+        ..AccountRecord::default()
     });
     save(store)?;
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authlib_endpoint_trims_trailing_slash() {
+        assert_eq!(
+            authlib_endpoint("https://littleskin.cn/api/yggdrasil/", "authenticate"),
+            "https://littleskin.cn/api/yggdrasil/authserver/authenticate"
+        );
+        assert_eq!(
+            authlib_endpoint("  https://example.com  ", "refresh"),
+            "https://example.com/authserver/refresh"
+        );
+    }
+
+    #[test]
+    fn parse_authlib_prefers_selected_profile() {
+        let text = r#"{
+            "accessToken": "token",
+            "selectedProfile": { "id": "abc", "name": "Steve" },
+            "availableProfiles": [{ "id": "def", "name": "Alex" }]
+        }"#;
+        let (token, profile) = parse_authlib(text).expect("parse");
+        assert_eq!(token, "token");
+        assert_eq!(profile.name, "Steve");
+
+        let fallback = r#"{"accessToken":"t","availableProfiles":[{"id":"def","name":"Alex"}]}"#;
+        let (_, profile) = parse_authlib(fallback).expect("fallback");
+        assert_eq!(profile.name, "Alex");
+
+        assert!(
+            parse_authlib(r#"{"accessToken":"t"}"#).is_err(),
+            "没有角色应报错"
+        );
+    }
+
+    #[test]
+    fn authlib_error_prefers_message_field() {
+        let status = reqwest::StatusCode::FORBIDDEN;
+        let message = authlib_error(
+            r#"{"error":"ForbiddenOperationException","errorMessage":"密码错误"}"#,
+            status,
+        );
+        assert_eq!(message, "密码错误");
+        assert_eq!(
+            authlib_error("not json", status),
+            "认证失败：HTTP 403 Forbidden"
+        );
+    }
 }

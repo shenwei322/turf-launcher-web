@@ -7666,9 +7666,14 @@
   margin-bottom: 12px;
 }
 
-.account-tools .select-trigger,
 .account-tools .select {
+  /* 搜索框 flex:1 会把下拉压到只剩文字宽度，这里锁住不让它参与收缩。 */
+  flex: 0 0 auto;
   min-width: 148px;
+}
+
+.account-tools .select-trigger {
+  width: 100%;
 }
 
 .account-search {
