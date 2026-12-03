@@ -194,6 +194,7 @@ hash 路由，无 React Router。新增页面同步五处：
 - **DWM 圆角**：仅 Windows 11 生效，Win10 无效果属预期，不加降级分支。
 - **无 CI**：`package.json` 没有 test 脚本，不要写 `npm test`；验证是 lint、build、`cargo test --lib` 与真实窗口检查。需要网络与真实游戏目录的 Rust 测试标记为 `#[ignore]`，用 `cargo test --lib <name> -- --ignored` 手动跑。
 - **中文注释显示**：`pages.css` 等文件是 UTF-8 无 BOM；部分终端按 ANSI 显示为乱码，不要据此转码或改文件编码。
+- **PowerShell 批量改源码会毁中文**：`Get-Content` / `Set-Content` 在 PS 5.1 下按系统 ANSI（简体中文为 GBK）读写，UTF-8 无 BOM 的 `.tsx` / `.css` 会被整篇写成乱码并丢字（实测 `DownloadTasks.tsx` 35 处中文与部分引号被吃掉，`tsc` 直接报语法错）。批量替换、批量缩进改用 `[System.IO.File]::ReadAllText` / `WriteAllLines` + `New-Object System.Text.UTF8Encoding($false)`，或直接用编辑工具逐处改。
 
 ---
 
