@@ -601,6 +601,12 @@ p {
   border-color: transparent;
 }
 
+/* 次要入口被激活时（例如「仅下载文件」已展开目录选择）强调一次。 */
+.btn.plain.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .btn.icon-only {
   width: 34px;
   padding: 0;

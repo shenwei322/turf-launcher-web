@@ -573,7 +573,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
     version: ProjectVersion | null;
   } | null>(null);
 
-  /// 详情弹层的「下载到文件夹」：文件固定为当前选中的版本，文件夹可改。
+  /// 详情弹层的「仅下载文件」：文件固定为当前选中的版本，文件夹可改。
   const [downloadTarget, setDownloadTarget] = useState<ProjectHit | null>(null);
   const [targetFile, setTargetFile] = useState<ProjectFile | null>(null);
   const [targetDir, setTargetDir] = useState("");
@@ -1146,11 +1146,13 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
         <button
           type="button"
           className="btn outline dl-ver-install"
+          title="进入安装配置：选择加载器与实例名"
           onClick={(event) => {
             event.stopPropagation();
             openDetail(version);
           }}
         >
+          <Package size={14} />
           安装
         </button>
 
@@ -1487,7 +1489,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
   const closeProjectDetail = () => {
     detailSeq.current += 1;
     setDetailOpen(false);
-    // 「下载到文件夹」现在内联在详情里，关详情时一并收起，避免下次打开残留。
+    // 「仅下载文件」内联在详情里，关详情时一并收起，避免下次打开残留。
     closeDownloadTarget();
   };
 
@@ -2464,8 +2466,9 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                 <>
                   <button
                     type="button"
-                    className="btn outline"
+                    className={`btn plain${downloadTarget ? " is-on" : ""}`}
                     disabled={!desktop || projectVersions.length === 0}
+                    title="只把文件下到指定文件夹，不装进实例、不解析前置"
                     onClick={() => {
                       const version =
                         projectVersions.find((entry) => entry.id === selectedVersionId) ?? null;
@@ -2473,7 +2476,7 @@ export function DownloadPage({ onToast, onBack }: DownloadPageProps) {
                     }}
                   >
                     <Download size={15} />
-                    下载到文件夹
+                    仅下载文件
                   </button>
                   <button
                     type="button"
