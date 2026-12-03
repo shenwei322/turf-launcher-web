@@ -1,29 +1,30 @@
 import type { PageId } from "../types";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
 import gsap from "gsap";
-import { Coffee, FileText, FolderOpen, Globe, Info, Monitor, RefreshCw, Settings, SlidersHorizontal } from "lucide-react";
+import { Coffee, FileText, FolderOpen, Globe, ImagePlus, Info, Monitor, Palette, RefreshCw, Settings, SlidersHorizontal } from "lucide-react";
+import { ACCENT_PRESETS, loadAppearance, readBackgroundFile, saveAppearance, type Appearance } from "../lib/appearance";
 import { BackLink } from "../components/BackLink";
+import { AboutPanel } from "../components/AboutPanel";
 import { JavaRuntimePanel } from "../components/JavaRuntimePanel";
 import { Segmented } from "../components/Segmented";
 import { Select } from "../components/Select";
 import { Toggle } from "../components/Toggle";
 import type { ToastKind } from "../lib/toast";
+import { useConfirm } from "../lib/confirm";
 import {
   downloadApi,
   isDesktop,
-  openExternal,
   type LauncherLayout,
   type LauncherSettings,
   type LogLevel,
   type MirrorId,
   type MirrorProbe,
   type TranslateApi,
-  type UpdateInfo,
 } from "../lib/download";
 
 type Language = "zh" | "en";
 type ListMode = "paged" | "infinite";
-type SectionId = "launcher" | "java" | "logs" | "about";
+type SectionId = "launcher" | "appearance" | "java" | "logs" | "about";
 
 interface SettingsSection {
   id: SectionId;
@@ -33,6 +34,7 @@ interface SettingsSection {
 
 const SECTIONS: SettingsSection[] = [
   { id: "launcher", label: "启动器设置", Icon: Monitor },
+  { id: "appearance", label: "启动器外观", Icon: Palette },
   { id: "java", label: "Java 运行时", Icon: Coffee },
   { id: "logs", label: "日志与诊断", Icon: FileText },
   { id: "about", label: "关于", Icon: Info },
@@ -105,11 +107,29 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
   const [probeError, setProbeError] = useState("");
   const [active, setActive] = useState<SectionId>(readSection);
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
+  const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
+  const { confirm, dialog: confirmDialog } = useConfirm();
+
+  const updateAppearance = (patch: Partial<Appearance>) => {
+    const next = { ...appearance, ...patch };
+    setAppearance(next);
+    saveAppearance(next);
+  };
+
+  const pickBackground = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      updateAppearance({ background: await readBackgroundFile(file) });
+      onToast("背景图片已更新");
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error));
+    }
+  };
   const [layout, setLayout] = useState<LauncherLayout | null>(null);
   const [probingTranslate, setProbingTranslate] = useState(false);
   const [translateProbe, setTranslateProbe] = useState<{ ok: boolean; text: string } | null>(null);
-  const [update, setUpdate] = useState<UpdateInfo | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const probeIconRef = useRef<SVGSVGElement>(null);
 
@@ -214,6 +234,13 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
   }, [probing]);
 
   const resetSettings = async () => {
+    const ok = await confirm({
+      title: "恢复默认设置",
+      message: "会重置界面、下载与网络、Java 路径、内存和日志选项；已安装实例与账户不受影响。",
+      confirmLabel: "恢复默认",
+      danger: true,
+    });
+    if (!ok) return;
     await persist(
       {
         mirror: "bmclapi",
@@ -226,7 +253,6 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
         memoryMb: 4096,
         memoryAuto: true,
         javaArgs: "",
-        curseforgeApiKey: settings?.curseforgeApiKey ?? "",
         listMode: "infinite",
         language: "zh",
         translateApi: "mymemory",
@@ -290,33 +316,6 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
     }
   };
 
-  const checkUpdate = async () => {
-    if (checkingUpdate) return;
-    if (!isDesktop()) {
-      onToast("检查更新需在桌面窗口中运行");
-      return;
-    }
-    setCheckingUpdate(true);
-    try {
-      const info = await downloadApi.checkUpdate();
-      setUpdate(info);
-      onToast(
-        info.hasUpdate ? `发现新版本 ${info.latest}（当前 ${info.current}）` : `已是最新版本 ${info.current}`,
-        info.hasUpdate ? "info" : "success"
-      );
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : String(error), "error");
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
-  const updateHint = update
-    ? update.hasUpdate
-      ? `发现新版本 ${update.latest}，当前 ${update.current}`
-      : `已是最新版本 ${update.current}`
-    : "从自建更新服务读取最新版本，需要网络";
-
   useEffect(() => {
     const sync = () => setActive(readSection());
     window.addEventListener("hashchange", sync);
@@ -325,6 +324,11 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
 
   useEffect(() => {
     if (readSection() !== active) window.location.hash = `settings/${active}`;
+  }, [active]);
+
+  // 分区长度差很大（关于页明显更长），切分区时把滚动容器退回顶部。
+  useEffect(() => {
+    rootRef.current?.closest(".main")?.scrollTo({ top: 0 });
   }, [active]);
 
   useLayoutEffect(() => {
@@ -424,6 +428,77 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
         </nav>
 
         <div className="settings">
+          {active === "appearance" && (
+            <section className="card setting-card">
+              <div className="setting-group-title">
+                <Palette className="setting-group-icon" size={14} />
+                启动器外观
+              </div>
+              <div className="setting-row">
+                <div className="setting-label">
+                  <strong>主题色</strong>
+                </div>
+                <div className="setting-control">
+                  <div className="appearance-colors">
+                    {ACCENT_PRESETS.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        className={`appearance-color${
+                          appearance.accent.toLowerCase() === color ? " on" : ""
+                        }`}
+                        style={{ background: color }}
+                        aria-label={`主题色 ${color}`}
+                        onClick={() => updateAppearance({ accent: color })}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      className="appearance-color-input"
+                      value={appearance.accent}
+                      onChange={(event) => updateAppearance({ accent: event.target.value })}
+                      aria-label="自定义主题色"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="setting-row setting-row-stack">
+                <div className="setting-label">
+                  <strong>背景图片</strong>
+                </div>
+                <div className="setting-control">
+                  <div className="appearance-bg-actions">
+                    <label className="btn outline appearance-bg-pick">
+                      <ImagePlus size={14} />
+                      选择图片
+                      <input
+                        type="file"
+                        accept="image/*"
+                        hidden
+                        onChange={(event) => void pickBackground(event)}
+                      />
+                    </label>
+                    {appearance.background && (
+                      <button
+                        type="button"
+                        className="btn outline"
+                        onClick={() => updateAppearance({ background: "" })}
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                  {appearance.background && (
+                    <div
+                      className="appearance-bg-preview"
+                      style={{ backgroundImage: `url("${appearance.background}")` }}
+                    />
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
           {active === "launcher" && (
             <>
               <section className="card setting-card">
@@ -443,15 +518,13 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
 
                 <div className="setting-row">
                   <div className="setting-label">
-                    <strong>版本隔离</strong>
-                    <span>新安装的实例使用独立游戏目录；原版基础文件仍共享</span>
+                    <strong>实例资源目录</strong>
+                    <span>
+                      所有实例的 mod、资源包、光影、存档与配置固定存放在各自实例目录；原版库与资源文件共享
+                    </span>
                   </div>
                   <div className="setting-control">
-                    <Toggle
-                      checked={settings?.isolated ?? true}
-                      onChange={(next) => void persist({ isolated: next })}
-                      label="版本隔离"
-                    />
+                    <span className="badge">始终独立</span>
                   </div>
                 </div>
 
@@ -548,7 +621,7 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
                 <div className="setting-row setting-row-stack">
                   <div className="setting-label">
                     <strong>配置目录</strong>
-                    <span>设置与账户文件；可执行文件同级存在 Turf 目录时自动使用便携布局</span>
+                    <span>设置与账户文件；可执行文件同级存在 Glimmer 目录时自动使用便携布局</span>
                   </div>
                   <div className="setting-control">
                     <div className="path" title={layout?.configDir}>
@@ -681,6 +754,30 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
 
                 <div className="setting-row">
                   <div className="setting-label">
+                    <strong>CurseForge API Key</strong>
+                    <span>可选：填写后直连 CurseForge；留空使用 MCIM 公共镜像，搜索与整合包下载仍可用</span>
+                  </div>
+                  <div className="setting-control">
+                    <input
+                      className="input"
+                      type="password"
+                      value={settings?.curseforgeApiKey ?? ""}
+                      placeholder="留空使用 MCIM 公共镜像"
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setSettings((previous) =>
+                          previous ? { ...previous, curseforgeApiKey: value } : previous
+                        );
+                      }}
+                      onBlur={() =>
+                        void persist({ curseforgeApiKey: settings?.curseforgeApiKey ?? "" })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="setting-label">
                     <strong>并发下载数</strong>
                   </div>
                   <div className="setting-control">
@@ -777,106 +874,10 @@ export function SettingsPage({ onToast, onBack, onNavigate }: SettingsPageProps)
             </section>
           )}
 
-          {active === "about" && (
-            <section className="card setting-card">
-              <div className="setting-group-title">
-                <Info className="setting-group-icon" size={14} />
-                关于
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-label">
-                  <strong>Turf Launcher {update?.current ?? "0.2.0"}</strong>
-                  <span>下载、校验、Java 扫描与启动均为本地实现，不依赖远端服务</span>
-                </div>
-                <div className="setting-control">
-                  <span className={`badge${isDesktop() ? " accent" : ""}`}>
-                    {isDesktop() ? "桌面窗口" : "浏览器预览"}
-                  </span>
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-label">
-                  <strong>检查更新</strong>
-                  <span>{updateHint}</span>
-                </div>
-                <div className="setting-control">
-                  <button
-                    type="button"
-                    className="btn outline"
-                    disabled={checkingUpdate || !isDesktop()}
-                    onClick={() => void checkUpdate()}
-                  >
-                    <RefreshCw size={14} className={checkingUpdate ? "spin" : undefined} />
-                    检查更新
-                  </button>
-                  {update?.hasUpdate && update.url && (
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() => openExternal(update.url)}
-                    >
-                      打开发布页
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-label">
-                  <strong>配置目录</strong>
-                  <span>{layout?.configDir || "读取中"}</span>
-                </div>
-                <div className="setting-control">
-                  <span className={`badge${layout?.portableConfig ? " accent" : ""}`}>
-                    {layout ? (layout.portableConfig ? "便携" : "系统") : "读取中"}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn outline"
-                    onClick={() => void openConfig()}
-                    disabled={!isDesktop() || !layout?.configDir}
-                  >
-                    <FolderOpen size={14} />
-                    打开
-                  </button>
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-label">
-                  <strong>全局提示</strong>
-                  <span>操作结果统一在窗口右下角弹出，可手动关闭，悬停时暂停自动消失</span>
-                </div>
-                <div className="setting-control">
-                  <button
-                    type="button"
-                    className="btn outline"
-                    onClick={() => onToast("示例：下载队列已更新", "info")}
-                  >
-                    信息
-                  </button>
-                  <button
-                    type="button"
-                    className="btn outline"
-                    onClick={() => onToast("示例：设置已保存", "success")}
-                  >
-                    成功
-                  </button>
-                  <button
-                    type="button"
-                    className="btn outline"
-                    onClick={() => onToast("示例：下载失败，请检查网络连接", "error")}
-                  >
-                    错误
-                  </button>
-                </div>
-              </div>
-            </section>
-          )}
+          {active === "about" && <AboutPanel onToast={onToast} />}
         </div>
       </div>
+      {confirmDialog}
     </div>
   );
 }

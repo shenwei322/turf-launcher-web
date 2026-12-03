@@ -4,6 +4,7 @@ import { isDesktop } from "./download";
 
 export const UPDATE_PROGRESS_EVENT = "launcher-update://progress";
 export const UPDATE_SKIP_KEY = "turf.launcher.update.skipped";
+export const UPDATE_AUTO_KEY = "turf.launcher.update.auto";
 
 export interface LauncherUpdateMirror {
   name: string;
@@ -81,6 +82,23 @@ export function markUpdateSkipped(version: string) {
     window.localStorage.setItem(UPDATE_SKIP_KEY, version);
   } catch {
     // 隐私模式下 localStorage 不可写，忽略即可，下次启动会再提示。
+  }
+}
+
+/// 默认开启；只有明确写入 `off` 才关闭启动检查，旧版本没有这个键时行为不变。
+export function isAutoUpdateEnabled() {
+  try {
+    return window.localStorage.getItem(UPDATE_AUTO_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoUpdateEnabled(enabled: boolean) {
+  try {
+    window.localStorage.setItem(UPDATE_AUTO_KEY, enabled ? "on" : "off");
+  } catch {
+    // 写不进去就维持默认开启，不影响本次会话。
   }
 }
 
