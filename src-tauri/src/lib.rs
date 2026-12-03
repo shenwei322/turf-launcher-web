@@ -244,6 +244,7 @@ pub fn run() {
             commands::game_status,
             commands::list_accounts,
             commands::add_offline_account,
+            commands::offline_uuid,
             commands::select_account,
             commands::remove_account,
             commands::update_account,

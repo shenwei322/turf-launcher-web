@@ -377,6 +377,11 @@ pub fn add_offline_account(
 }
 
 #[tauri::command]
+pub fn offline_uuid(username: String) -> String {
+    account::offline_uuid(username.trim())
+}
+
+#[tauri::command]
 pub fn select_account(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let mut store = accounts_of(&state);
     account::select(&mut store, &id)?;

@@ -7656,3 +7656,152 @@
     width: 100%;
   }
 }
+
+/* ── 账户管理 · 列表工具行与详情页 ───────────────────────────── */
+
+.account-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.account-tools .select-trigger,
+.account-tools .select {
+  min-width: 148px;
+}
+
+.account-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.account-star {
+  color: var(--dim);
+}
+
+.account-star.is-on {
+  color: #e0a52b;
+  cursor: default;
+}
+
+.account-star:hover:not(:disabled) {
+  color: #e0a52b;
+}
+
+.account-uuid-preview {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.account-uuid-preview .is-mono {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.account-detail {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.account-detail-skin {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+}
+
+.account-detail-skin .skin-viewer {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.account-detail-skin .skin-canvas {
+  display: block;
+  border-radius: var(--radius-md);
+}
+
+.account-detail-skin-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.account-detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.account-detail-info {
+  padding: 16px 18px;
+}
+
+.account-detail-info-title {
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+}
+
+.account-detail-list > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.account-detail-list dt {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.account-detail-list dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-detail-list dd.is-mono {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.account-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.account-detail-danger {
+  margin-left: auto;
+  color: var(--danger);
+}
+
+.account-detail-danger:hover {
+  background: var(--danger-soft);
+  border-color: rgba(192, 85, 85, 0.32);
+}
+
+@media (max-width: 900px) {
+  .account-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

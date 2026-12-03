@@ -24,6 +24,7 @@
 | `CopyActionIcon` | `ActionIcon.tsx` | `copied` `className?` `flashMs?` | 复制反馈：Copy → Check（强调色）→ Copy，复位定时器不受 `copied` 回落影响 |
 | `PixelAvatar` | `PixelAvatar.tsx` | `tone?` `size?` | 8×8 像素头像，3 套配色按 `tone` 取模 |
 | `AboutPanel` | `AboutPanel.tsx` | `onToast` | 设置「关于」整页：英雄区 / 版本信息 / 更新 / 依赖分组 / 参考项目；`system_info` 取 OS 与构建哈希，依赖清单是组件内静态表，需与 `package.json`、`Cargo.toml` 同步 |
+| `SkinViewer3D` | `SkinViewer3D.tsx` | `skinUrl` `model?` `capeUrl?` `nameTag` `showNameTag?` `showCape?` `height?` `className?` | 基于 skinview3d 的 3D 皮肤预览；纹理需带 CORS（mc-heads 满足），离线账户用 `public/skins/default.png`；改尺寸必须走 `setSize()`，否则相机 aspect 不更新、模型会被拉长 |
 
 ## 2 各组件细节
 

@@ -371,6 +371,9 @@ export const downloadApi = {
   },  addOfflineAccount(username: string) {
     return invoke<AccountInfo>("add_offline_account", { username });
   },
+  offlineUuid(username: string) {
+    return invoke<string>("offline_uuid", { username });
+  },
   selectAccount(id: string) {
     return invoke<void>("select_account", { id });
   },
