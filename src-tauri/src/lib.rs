@@ -124,8 +124,11 @@ fn resolve_proxy(settings: &settings::Settings) -> Option<String> {
 }
 
 /// 国内直连更快的域名不进代理，避免开着全局代理反而拖慢下载。
+/// 加载器元数据与 maven 也列在这里：本地代理若只转发 HTTP、HTTPS 一律失败，
+/// 这些源会表现为"没有可用的加载器版本"，而直连是通的。
 const NO_PROXY: &str =
-    "localhost,127.0.0.1,::1,.mcmod.cn,.bangbang93.com,.mojang.com,.minecraft.net";
+    "localhost,127.0.0.1,::1,.mcmod.cn,.bangbang93.com,.mojang.com,.minecraft.net,\
+.minecraftforge.net,.neoforged.net,.fabricmc.net,.quiltmc.org";
 
 pub struct AppState {
     pub http: reqwest::Client,
@@ -315,4 +318,26 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Turf Launcher");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 加载器元数据与 maven 必须直连：本地代理只转发 HTTP 时，走代理会拿到空列表，
+    /// 界面表现为「没有可用的 Forge / Fabric」，而直连是通的。
+    #[test]
+    fn loader_hosts_bypass_proxy() {
+        for host in [
+            ".minecraftforge.net",
+            ".neoforged.net",
+            ".fabricmc.net",
+            ".quiltmc.org",
+        ] {
+            assert!(
+                NO_PROXY.contains(host),
+                "{host} 不在 NO_PROXY 里，走本地代理会拿不到加载器版本"
+            );
+        }
+    }
 }
