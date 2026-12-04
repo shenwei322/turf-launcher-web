@@ -564,14 +564,8 @@ mod tests {
             game_dir: game_dir.clone(),
             ..Settings::default()
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let id = runtime
-            .block_on(install(
-                &http, &mirror, &settings, "neoforge", &mc, &loader, None,
-            ))
+        let id = install(&http, &mirror, &settings, "neoforge", &mc, &loader, None)
+            .await
             .expect("install");
         let profile = Path::new(&game_dir)
             .join("versions")
@@ -597,14 +591,8 @@ mod tests {
             game_dir: game_dir.clone(),
             ..Settings::default()
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let id = runtime
-            .block_on(install(
-                &http, &mirror, &settings, "forge", "1.20.1", "47.4.0", None,
-            ))
+        let id = install(&http, &mirror, &settings, "forge", "1.20.1", "47.4.0", None)
+            .await
             .expect("install");
         let profile = Path::new(&game_dir)
             .join("versions")
@@ -639,15 +627,11 @@ mod tests {
             list_mode: "paged".to_owned(),
             ..Settings::default()
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let id = runtime
-            .block_on(install(
-                &http, &mirror, &settings, "fabric", "1.20.1", "0.16.9", None,
-            ))
-            .expect("install");
+        let id = install(
+            &http, &mirror, &settings, "fabric", "1.20.1", "0.16.9", None,
+        )
+        .await
+        .expect("install");
         assert_eq!(id, "fabric-loader-0.16.9-1.20.1");
         let profile = Path::new(&settings.game_dir)
             .join("versions")

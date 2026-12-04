@@ -99,9 +99,20 @@ pub(crate) fn check_profile_name(
     expected: &str,
     game_version: &str,
 ) -> Result<(), String> {
-    let Some(actual) = profile.get("profileName").and_then(Value::as_str) else {
+    // 真实 installer 把档案名写在顶层 profile；install.profileName 只在它为空时兜底。
+    let direct = profile
+        .get("profile")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let fallback = profile
+        .get("install")
+        .and_then(|install| install.get("profileName"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let actual = if direct.is_empty() { fallback } else { direct };
+    if actual.is_empty() {
         return Err(format!("安装器档案名缺失，期望 {expected}"));
-    };
+    }
     if actual.eq_ignore_ascii_case(expected) {
         return Ok(());
     }
@@ -152,25 +163,6 @@ pub(crate) fn build_version_json(
     Ok(Value::Object(map))
 }
 
-/// 读 installer 里 `maven/<maven 路径>` 对应的条目，用于把 Forge 主 jar 落到 libraries。
-pub(crate) fn read_embedded_maven(installer: &Path, maven_path: &str) -> Result<Vec<u8>, String> {
-    let maven_path = maven_path.trim_start_matches('/');
-    let entry_name = format!("maven/{maven_path}");
-    let mut archive = open_installer(installer)?;
-    let bytes = read_entry_bytes(&mut archive, &entry_name)
-        .map_err(|error| format!("{error}（{}）", installer.display()))?;
-    Ok(bytes)
-}
-
-/// `install_profile.path` 是 Forge 主 jar（universal / client）的 maven 坐标。
-pub(crate) fn main_jar_coordinate(profile: &Value) -> Option<String> {
-    profile
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,7 +191,7 @@ mod tests {
 
     fn full_profile() -> String {
         json!({
-            "profileName": "forge",
+            "profile": "forge",
             "processors": [],
             "versionInfo": { "id": "1.20.1-forge-47.4.0", "inheritsFrom": "1.20.1", "type": "release" }
         })
@@ -223,7 +215,7 @@ mod tests {
             ],
         );
         let bundle = read_installer(&installer).expect("read");
-        assert_eq!(bundle.profile["profileName"], "forge");
+        assert_eq!(bundle.profile["profile"], "forge");
         assert_eq!(bundle.version_json["id"], "1.20.1-forge-47.4.0");
         assert_eq!(bundle.client_lzma, b"\x5d\x00\x00\x80\x00lzma-bytes");
         cleanup(&dir);
@@ -305,7 +297,7 @@ mod tests {
 
     #[test]
     fn check_profile_name_cases() {
-        let profile = json!({ "profileName": "forge" });
+        let profile = json!({ "profile": "forge" });
         assert!(check_profile_name(&profile, "forge", "1.20.1").is_ok());
         assert!(check_profile_name(&profile, "FORGE", "1.20.1").is_ok());
         let error = check_profile_name(&profile, "neoforge", "1.21").expect_err("should fail");
@@ -317,8 +309,18 @@ mod tests {
     }
 
     #[test]
+    fn check_profile_name_falls_back_to_install_profile_name() {
+        let fallback = json!({ "install": { "profileName": "forge" } });
+        assert!(check_profile_name(&fallback, "forge", "1.20.1").is_ok());
+
+        let conflict = json!({ "profile": "forge", "install": { "profileName": "neoforge" } });
+        assert!(check_profile_name(&conflict, "forge", "1.20.1").is_ok());
+        assert!(check_profile_name(&conflict, "neoforge", "1.21").is_err());
+    }
+
+    #[test]
     fn check_profile_name_neoforge_1201_allows_forge() {
-        let profile = json!({ "profileName": "forge" });
+        let profile = json!({ "profile": "forge" });
         assert!(check_profile_name(&profile, "neoforge", "1.20.1").is_ok());
         assert!(check_profile_name(&profile, "NeoForge", "1.20.1").is_ok());
         assert!(check_profile_name(&profile, "neoforge", "1.21").is_err());
@@ -358,45 +360,5 @@ mod tests {
         assert!(error.contains("不是对象"), "{error}");
         let error = build_version_json(Value::Null, "x", "1.20.1").expect_err("should fail");
         assert!(error.contains("不是对象"), "{error}");
-    }
-
-    #[test]
-    fn read_embedded_maven_cases() {
-        let dir = temp_dir("maven");
-        fs::create_dir_all(&dir).unwrap();
-        let installer = dir.join("maven.jar");
-        let coordinate = "net/minecraftforge/forge/1.20.1-47.4.0/forge-1.20.1-47.4.0.jar";
-        let entry_name = format!("maven/{coordinate}");
-        make_installer(
-            &installer,
-            &[
-                ("install_profile.json", full_profile().as_bytes()),
-                (entry_name.as_str(), b"universal-jar-bytes"),
-            ],
-        );
-        let bytes = read_embedded_maven(&installer, coordinate).expect("read");
-        assert_eq!(bytes, b"universal-jar-bytes");
-        let bytes = read_embedded_maven(&installer, &format!("/{coordinate}"))
-            .expect("read with leading slash");
-        assert_eq!(bytes, b"universal-jar-bytes");
-        let error = read_embedded_maven(&installer, "net/missing/1.0/missing-1.0.jar")
-            .expect_err("should fail");
-        assert!(
-            error.contains("maven/net/missing/1.0/missing-1.0.jar"),
-            "{error}"
-        );
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn main_jar_coordinate_cases() {
-        let profile = json!({ "path": "net/minecraftforge:forge:1.20.1-47.4.0" });
-        assert_eq!(
-            main_jar_coordinate(&profile).as_deref(),
-            Some("net/minecraftforge:forge:1.20.1-47.4.0")
-        );
-        assert!(main_jar_coordinate(&json!({})).is_none());
-        assert!(main_jar_coordinate(&json!({ "path": "" })).is_none());
-        assert!(main_jar_coordinate(&json!({ "path": 42 })).is_none());
     }
 }

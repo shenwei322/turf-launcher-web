@@ -27,33 +27,6 @@ fn strip_single_quotes(value: &str) -> &str {
     }
 }
 
-fn split_inline(value: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut has_token = false;
-
-    for ch in value.chars() {
-        if ch == '"' {
-            in_quotes = !in_quotes;
-            has_token = true;
-        } else if ch.is_whitespace() && !in_quotes {
-            if has_token {
-                out.push(std::mem::take(&mut current));
-                has_token = false;
-            }
-        } else {
-            current.push(ch);
-            has_token = true;
-        }
-    }
-
-    if has_token {
-        out.push(current);
-    }
-    out
-}
-
 fn resolve_fixed(name: &str, ph: &Placeholders<'_>) -> Option<String> {
     match name {
         "MINECRAFT_VERSION" => Some(ph.game_version.to_owned()),
@@ -66,30 +39,59 @@ fn resolve_fixed(name: &str, ph: &Placeholders<'_>) -> Option<String> {
     }
 }
 
+/// 方括号内的内容按 maven 坐标解析成 libraries 下的路径；解析不了则原样返回。
+fn resolve_bracketed(inner: &str, library_dir: &Path) -> String {
+    let coords = inner.strip_prefix("maven:").unwrap_or(inner);
+    match maven_path(coords) {
+        Some(rel) => path_str(&library_dir.join(rel)),
+        None => format!("[{inner}]"),
+    }
+}
+
+/// 把字符串里所有 `[坐标]` 片段替换成本地库路径；坐标无法解析的片段原样保留。
 fn expand_inline_maven(arg: &str, library_dir: &Path) -> Result<String, String> {
-    const TAG: &str = "[maven:";
-    if !arg.contains(TAG) {
+    if !arg.contains('[') {
         return Ok(arg.to_owned());
     }
 
     let mut out = String::with_capacity(arg.len());
     let mut rest = arg;
 
-    while let Some(start) = rest.find(TAG) {
+    while let Some(start) = rest.find('[') {
         out.push_str(&rest[..start]);
-        let after_tag = &rest[start + TAG.len()..];
-        let end = after_tag
-            .find(']')
-            .ok_or_else(|| format!("processor 参数含未闭合的 maven 标签：{}", &rest[start..]))?;
-        let coords = &after_tag[..end];
-        let rel = maven_path(coords)
-            .ok_or_else(|| format!("processor 参数含无法解析的 maven 坐标：[maven:{coords}]"))?;
-        out.push_str(&path_str(&library_dir.join(rel)));
-        rest = &after_tag[end + 1..];
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(']') else {
+            return Err(format!(
+                "processor 参数含未闭合的方括号：{}",
+                &rest[start..]
+            ));
+        };
+        let inner = &after[..end];
+        // 不是坐标的方括号（如普通文本）原样保留，只有看起来像坐标的才尝试解析。
+        if inner.contains(':') {
+            out.push_str(&resolve_bracketed(inner, library_dir));
+        } else {
+            out.push('[');
+            out.push_str(inner);
+            out.push(']');
+        }
+        rest = &after[end + 1..];
     }
 
     out.push_str(rest);
     Ok(out)
+}
+
+/// `data.*.client` 的取值：先剥单引号，整体是 `[坐标]` 时换成库路径，否则原样。
+fn resolve_data_value(value: &str, library_dir: &Path) -> String {
+    let value = strip_single_quotes(value);
+    match value
+        .strip_prefix('[')
+        .and_then(|body| body.strip_suffix(']'))
+    {
+        Some(inner) if inner.contains(':') => resolve_bracketed(inner, library_dir),
+        _ => value.to_owned(),
+    }
 }
 
 /// 把 `args` 里的一项按 `data` 与固定占位符展开成一个或多个参数。
@@ -112,9 +114,20 @@ pub(crate) fn expand_arg(
             .and_then(|entry| entry.get("client"))
             .and_then(Value::as_str)
         {
-            return Ok(split_inline(strip_single_quotes(value)));
+            return Ok(vec![resolve_data_value(value, ph.library_dir)]);
         }
         return Ok(vec![arg.to_owned()]);
+    }
+
+    // 整个参数就是 `[坐标]` 时直接展开成路径，末尾不能带分隔符。
+    // 内部还有方括号说明是 `[a] [b]` 这种多段串，交给内联替换逐个处理。
+    if let Some(inner) = arg
+        .strip_prefix('[')
+        .and_then(|body| body.strip_suffix(']'))
+    {
+        if inner.contains(':') && !inner.contains('[') {
+            return Ok(vec![resolve_bracketed(inner, ph.library_dir)]);
+        }
     }
 
     Ok(vec![expand_inline_maven(arg, ph.library_dir)?])
@@ -125,11 +138,11 @@ pub(crate) fn maven_path(name: &str) -> Option<String> {
         Some((head, last)) => (head, last),
         None => return None,
     };
-    // `@` 后为空属于截断的坐标，不当作没有后缀。
-    let last = match last.rsplit_once('@') {
-        Some((base, ext)) if !ext.is_empty() => base,
+    // `@zip` / `@txt` 是类型后缀，决定下载文件的扩展名；`@` 后为空属于截断的坐标。
+    let (last, suffix) = match last.rsplit_once('@') {
+        Some((base, ext)) if !ext.is_empty() => (base, Some(ext)),
         Some(_) => return None,
-        None => last,
+        None => (last, None),
     };
 
     let mut parts: Vec<&str> = Vec::with_capacity(5);
@@ -149,6 +162,8 @@ pub(crate) fn maven_path(name: &str) -> Option<String> {
         ),
         _ => return None,
     };
+    // 类型后缀优先于坐标自带的 extension 段。
+    let extension = suffix.unwrap_or(extension);
 
     if group.is_empty() || artifact.is_empty() || version.is_empty() {
         return None;
@@ -321,16 +336,6 @@ mod tests {
     }
 
     #[test]
-    fn expand_splits_quoted_multi_paths() {
-        let ph = placeholders();
-        let data = json!({ "MC_UNPACKED": { "client": "\"C:/a b/x.jar\" C:/y.jar" } });
-        assert_eq!(
-            expand_arg("{MC_UNPACKED}", &data, &ph).unwrap(),
-            vec!["C:/a b/x.jar".to_owned(), "C:/y.jar".to_owned()]
-        );
-    }
-
-    #[test]
     fn expand_unknown_placeholder_kept_verbatim() {
         let ph = placeholders();
         let data = json!({});
@@ -355,40 +360,76 @@ mod tests {
     }
 
     #[test]
-    fn expand_inline_maven_rejects_invalid_coordinate() {
-        let ph = placeholders();
-        let data = json!({});
-        let err = expand_arg("[maven:bogus]", &data, &ph).unwrap_err();
-        assert!(err.contains("[maven:bogus]"), "{err}");
-    }
-
-    #[test]
-    fn expand_inline_maven_stops_at_first_invalid_coordinate() {
+    fn expand_inline_maven_keeps_unresolvable_coordinate() {
         let ph = placeholders();
         let data = json!({});
         let arg = "[maven:g:a:1] [maven:bogus] [maven:g:b:2]";
-        let err = expand_arg(arg, &data, &ph).unwrap_err();
-        assert!(err.contains("[maven:bogus]"), "{err}");
-        assert!(!err.contains("g:b:2"), "{err}");
+        let out = expand_arg(arg, &data, &ph).unwrap();
+        let expected = format!(
+            "{} [maven:bogus] {}",
+            path_str(&ph.library_dir.join("g/a/1/a-1.jar")),
+            path_str(&ph.library_dir.join("g/b/2/b-2.jar"))
+        );
+        assert_eq!(out, vec![expected]);
+    }
+
+    #[test]
+    fn expand_inline_maven_keeps_brackets_without_colon() {
+        let ph = placeholders();
+        let data = json!({});
+        let out = expand_arg("--flag [not a coordinate]", &data, &ph).unwrap();
+        assert_eq!(out, vec!["--flag [not a coordinate]".to_owned()]);
     }
 
     #[test]
     fn expand_inline_maven_rejects_unclosed_tag() {
         let ph = placeholders();
         let data = json!({});
-        let err = expand_arg("[maven:g:a:1", &data, &ph).unwrap_err();
+        let err = expand_arg("[g:a:1", &data, &ph).unwrap_err();
         assert!(err.contains("未闭合"), "{err}");
     }
 
+    // 以下用例取自真实 Forge 1.20.1-47.4.0 installer 的 install_profile.json。
     #[test]
-    fn split_inline_edges() {
-        assert_eq!(split_inline(""), Vec::<String>::new());
-        assert_eq!(split_inline("   "), Vec::<String>::new());
-        assert_eq!(split_inline("a  b"), vec!["a", "b"]);
-        assert_eq!(split_inline("\"\""), vec![""]);
-        assert_eq!(split_inline("\"\" x"), vec!["", "x"]);
-        assert_eq!(split_inline("C:\\dir\\x.jar"), vec!["C:\\dir\\x.jar"]);
-        assert_eq!(split_inline("\"C:/a b/x.jar\""), vec!["C:/a b/x.jar"]);
+    fn expand_data_value_resolves_bare_bracketed_coordinate() {
+        let ph = placeholders();
+        let data = json!({
+            "MAPPINGS": { "client": "[de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412:mappings@txt]" }
+        });
+        let out = expand_arg("{MAPPINGS}", &data, &ph).unwrap();
+        let expected = path_str(&ph.library_dir.join(
+            "de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412-mappings.txt"
+        ));
+        assert_eq!(out, vec![expected]);
+    }
+
+    #[test]
+    fn expand_whole_arg_resolves_bare_bracketed_coordinate() {
+        let ph = placeholders();
+        let data = json!({});
+        let arg = "[de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412@zip]";
+        let out = expand_arg(arg, &data, &ph).unwrap();
+        let expected = path_str(&ph.library_dir.join(
+            "de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip"
+        ));
+        assert_eq!(out, vec![expected]);
+    }
+
+    #[test]
+    fn expand_data_value_keeps_path_and_strips_quotes() {
+        let ph = placeholders();
+        let data = json!({
+            "BINPATCH": { "client": "/data/client.lzma" },
+            "PATCHED_SHA": { "client": "'b268fd6fb2c4829a72e8d0d6c75b7fefbec8479c'" }
+        });
+        assert_eq!(
+            expand_arg("{BINPATCH}", &data, &ph).unwrap(),
+            vec!["/data/client.lzma".to_owned()]
+        );
+        assert_eq!(
+            expand_arg("{PATCHED_SHA}", &data, &ph).unwrap(),
+            vec!["b268fd6fb2c4829a72e8d0d6c75b7fefbec8479c".to_owned()]
+        );
     }
 
     #[test]

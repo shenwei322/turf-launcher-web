@@ -472,17 +472,26 @@ async fn install_files(
     rollback.write(&lzma_path, &bundle.client_lzma)?;
     set_binpatch(&mut bundle.profile, &lzma_path)?;
 
-    let coordinate = profile::main_jar_coordinate(&bundle.profile)
-        .ok_or_else(|| "安装器的 install_profile.json 缺少主 jar 坐标（path）".to_owned())?;
-    let rel = processors::maven_path(&coordinate)
-        .ok_or_else(|| format!("安装器的主 jar 坐标无效：{coordinate}"))?;
-    let main_jar_out = libraries_dir.join(&rel);
-    rollback.write(
-        &main_jar_out,
-        &profile::read_embedded_maven(installer, &rel)?,
-    )?;
+    // {MINECRAFT_JAR} 指向版本隔离目录，而原版 jar 在原版目录；jarsplitter 要读它，
+    // 所以先复制一份过去。这份副本只被读取、不被修改：binarypatcher 的输出是另一个文件。
+    let vanilla_jar = client_jar(game_dir, game_version);
+    let isolated_jar = version_dir.join(format!("{version_id}.jar"));
+    let vanilla_bytes = fs::read(&vanilla_jar)
+        .map_err(|error| format!("读取原版 jar 失败（{}）：{error}", vanilla_jar.display()))?;
+    rollback.write(&isolated_jar, &vanilla_bytes)?;
 
-    let jobs = library_jobs(&bundle.profile, &libraries_dir);
+    // 两组库用途不同、互不包含：install_profile.libraries 供 processor 使用，
+    // version.json 的 libraries 供游戏启动使用。官方 installer 进程两组都会下载，
+    // 自行解包时必须一并补上，否则装得上却启不动。
+    let mut jobs = library_jobs(&bundle.profile, &libraries_dir);
+    for library in download::libraries_of(&version_json_path)? {
+        jobs.push(Job {
+            source: Source::Url(library.url),
+            dest: libraries_dir.join(&library.path),
+            size: library.size,
+            sha1: library.sha1,
+        });
+    }
     let continued = download_libraries(http, mirror, settings, &version_id, jobs).await?;
     if !continued {
         return Ok(version_id);
@@ -490,12 +499,11 @@ async fn install_files(
 
     if !legacy {
         let java = java::pick(&settings.java_path, super::required_java(game_version))?;
-        let main_jar = client_jar(game_dir, game_version);
         let placeholders = processors::Placeholders {
             game_dir,
             library_dir: &libraries_dir,
             game_version,
-            main_jar: &main_jar,
+            main_jar: &isolated_jar,
             installer,
         };
         if let Some(processors_list) = bundle.profile.get("processors").and_then(Value::as_array) {
@@ -513,15 +521,7 @@ async fn install_files(
                         return Err(format!("processor 依赖缺失：{path}"));
                     }
                 }
-                let mut args = Vec::new();
-                if let Some(entries) = processor.get("args").and_then(Value::as_array) {
-                    for entry in entries {
-                        let arg = entry
-                            .as_str()
-                            .ok_or_else(|| format!("processor 的 args 含非字符串项：{entry}"))?;
-                        args.extend(processors::expand_arg(arg, &bundle.profile, &placeholders)?);
-                    }
-                }
+                let args = expand_processor_args(processor, &bundle.profile, &placeholders)?;
                 execute(
                     processor, &java.path, &jar_path, &classpath, &args, game_dir,
                 )
@@ -530,9 +530,74 @@ async fn install_files(
                 verify_outputs(processor, &libraries_dir)?;
             }
         }
+        verify_patched_jar(&bundle.profile, &libraries_dir)?;
     }
 
     Ok(version_id)
+}
+
+/// 为单个 processor 展开全部参数。`profile` 是整个 install_profile，
+/// 占位符从它的 data 对象取值——传错层级会让 {X} 原样漏给 Java。
+fn expand_processor_args(
+    processor: &Value,
+    profile: &Value,
+    placeholders: &processors::Placeholders<'_>,
+) -> Result<Vec<String>, String> {
+    let data = profile
+        .get("data")
+        .ok_or("install_profile.json 缺少 data")?;
+    let mut args = Vec::new();
+    if let Some(entries) = processor.get("args").and_then(Value::as_array) {
+        for entry in entries {
+            let arg = entry
+                .as_str()
+                .ok_or_else(|| format!("processor 的 args 含非字符串项：{entry}"))?;
+            args.extend(processors::expand_arg(arg, data, placeholders)?);
+        }
+    }
+    Ok(args)
+}
+
+/// binarypatcher 以 {PATCHED} 为输出产出 Forge 主 jar，退出码为 0 时也可能没有写文件。
+/// 真实 installer 用 data.PATCHED_SHA 核对这份产物，这里照做，避免留下缺主 jar 的实例。
+fn verify_patched_jar(profile: &Value, libraries_dir: &Path) -> Result<(), String> {
+    let data = profile
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or("install_profile.json 缺少 data.PATCHED")?;
+    let coordinate = data
+        .get("PATCHED")
+        .and_then(|entry| entry.get("client"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(|value| value.trim_matches(|ch| ch == '[' || ch == ']'))
+        .filter(|value| !value.is_empty())
+        .ok_or("install_profile.json 缺少 data.PATCHED.client")?;
+    let rel = processors::maven_path(coordinate)
+        .ok_or_else(|| format!("install_profile.json 的 data.PATCHED 坐标无效：{coordinate}"))?;
+    let jar = libraries_dir.join(rel);
+    if !jar.is_file() {
+        return Err(format!("Forge 主 jar 未生成或校验不符：{}", jar.display()));
+    }
+    // 真实值形如 "'b268fd…'"，带单引号。
+    let expected = data
+        .get("PATCHED_SHA")
+        .and_then(|entry| entry.get("client"))
+        .and_then(Value::as_str)
+        .map(|value| value.trim().trim_matches('\''))
+        .unwrap_or_default();
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let actual = sha1_of_file(&jar)?;
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Forge 主 jar 未生成或校验不符：{}（期望 {expected}，实际 {actual}）",
+            jar.display()
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -707,6 +772,73 @@ mod tests {
         assert!(library_jobs(&json!({ "libraries": "x" }), lib).is_empty());
     }
 
+    // 真实 Forge installer 里两组库互不包含：install_profile.libraries 只供 processor 使用，
+    // version.json 的 libraries 才供游戏启动使用。只下前者会装得上却启不动。
+    #[test]
+    fn processor_and_runtime_libraries_are_disjoint_sets() {
+        let dir = temp_dir("two-library-sets");
+        let lib = dir.join("libraries");
+        let artifact =
+            |path: &str, url: &str| json!({ "path": path, "url": url, "size": 1, "sha1": "x" });
+        let install_profile = json!({
+            "libraries": [
+                { "name": "net.minecraftforge:binarypatcher:1.1.1",
+                  "downloads": { "artifact": artifact(
+                      "net/minecraftforge/binarypatcher/1.1.1/binarypatcher-1.1.1.jar",
+                      "https://maven.minecraftforge.net/net/minecraftforge/binarypatcher/1.1.1/binarypatcher-1.1.1.jar") } }
+            ]
+        });
+        let version_json_path = dir.join("1.20.1-forge-47.4.0.json");
+        fs::write(
+            &version_json_path,
+            json!({
+                "id": "1.20.1-forge-47.4.0",
+                "inheritsFrom": "1.20.1",
+                "libraries": [
+                    { "name": "cpw.mods:securejarhandler:2.1.10",
+                      "downloads": { "artifact": artifact(
+                          "cpw/mods/securejarhandler/2.1.10/securejarhandler-2.1.10.jar",
+                          "https://maven.minecraftforge.net/cpw/mods/securejarhandler/2.1.10/securejarhandler-2.1.10.jar") } }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let processor_jobs = library_jobs(&install_profile, &lib);
+        let runtime_jobs = download::libraries_of(&version_json_path).unwrap();
+
+        let processor_paths: Vec<String> = processor_jobs
+            .iter()
+            .map(|job| job.dest.to_string_lossy().into_owned())
+            .collect();
+        let runtime_paths: Vec<String> = runtime_jobs
+            .iter()
+            .map(|job| lib.join(&job.path).to_string_lossy().into_owned())
+            .collect();
+
+        assert!(
+            !processor_paths
+                .iter()
+                .any(|path| path.contains("securejarhandler")),
+            "运行时库不应出现在 processor 库里"
+        );
+        assert!(
+            !runtime_paths
+                .iter()
+                .any(|path| path.contains("binarypatcher")),
+            "processor 库不应出现在运行时库列表里"
+        );
+        assert!(processor_paths
+            .iter()
+            .any(|path| path.contains("binarypatcher")));
+        assert!(runtime_paths
+            .iter()
+            .any(|path| path.contains("securejarhandler")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn write_output(dir: &Path, rel: &str, content: &str) -> PathBuf {
         let path = dir.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -816,5 +948,139 @@ mod tests {
         assert!(other.is_file());
         assert!(libraries.is_dir());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // 以下夹具按真实 Forge 1.20.1-47.4.0 installer 的形状：坐标带方括号，哈希带单引号。
+    const PATCHED_COORD: &str = "net.minecraftforge:forge:1.20.1-47.4.0:client";
+
+    #[test]
+    fn expand_processor_args_resolves_placeholders_from_nested_data() {
+        // 与真实 install_profile 同构：MAPPINGS 位于 data 之下，而不是 profile 根上。
+        let root = temp_dir("expand-args");
+        let libraries = root.join("libraries");
+        let profile = json!({
+            "profile": "forge",
+            "data": {
+                "MAPPINGS": { "client": "[de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412:mappings@txt]" },
+                "BINPATCH": { "client": "/data/client.lzma" }
+            }
+        });
+        let installer = root.join("forge-installer.jar");
+        let main_jar = root
+            .join("versions")
+            .join("1.20.1-forge-47.4.0")
+            .join("1.20.1-forge-47.4.0.jar");
+        let placeholders = processors::Placeholders {
+            game_dir: &root,
+            library_dir: &libraries,
+            game_version: "1.20.1",
+            main_jar: &main_jar,
+            installer: &installer,
+        };
+        // 真实 installer 里第一个在客户端执行的 processor 的 args。
+        let processor = json!({
+            "jar": "net.minecraftforge:installertools:1.4.1",
+            "args": [
+                "--task", "MCP_DATA",
+                "--input", "[de.oceanlabs.mcp:mcp_config:1.20.1-20230612.114412@zip]",
+                "--output", "{MAPPINGS}",
+                "--key", "mappings"
+            ]
+        });
+
+        let args = expand_processor_args(&processor, &profile, &placeholders).unwrap();
+
+        let show = |path: &Path| path.to_string_lossy().into_owned();
+        let mappings = show(&libraries.join(
+            "de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412-mappings.txt"
+        ));
+        let zip = show(&libraries.join(
+            "de/oceanlabs/mcp/mcp_config/1.20.1-20230612.114412/mcp_config-1.20.1-20230612.114412.zip"
+        ));
+        assert_eq!(
+            args,
+            vec![
+                "--task".to_owned(),
+                "MCP_DATA".to_owned(),
+                "--input".to_owned(),
+                zip,
+                "--output".to_owned(),
+                mappings,
+                "--key".to_owned(),
+                "mappings".to_owned(),
+            ]
+        );
+        assert!(
+            !args.iter().any(|arg| arg.contains("{MAPPINGS}")),
+            "占位符不得原样漏给 Java：{args:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn patched_dir(case: &str) -> (PathBuf, PathBuf) {
+        let root = temp_dir(case);
+        let libraries = root.join("libraries");
+        let jar = libraries.join(processors::maven_path(PATCHED_COORD).unwrap());
+        fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        (libraries, jar)
+    }
+
+    fn real_shape_profile(sha: Option<&str>) -> Value {
+        let mut data = json!({
+            "PATCHED": { "client": format!("[{PATCHED_COORD}]") }
+        });
+        if let Some(sha) = sha {
+            data["PATCHED_SHA"] = json!({ "client": format!("'{sha}'") });
+        }
+        json!({ "data": data })
+    }
+
+    #[test]
+    fn verify_patched_jar_accepts_real_shape_with_quoted_sha() {
+        let (libraries, jar) = patched_dir("patched-ok");
+        fs::write(&jar, b"patched").unwrap();
+        let profile = real_shape_profile(Some(&sha1_text("patched")));
+        assert!(verify_patched_jar(&profile, &libraries).is_ok());
+        fs::remove_dir_all(libraries.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn verify_patched_jar_skips_check_without_sha() {
+        let (libraries, jar) = patched_dir("patched-nosha");
+        fs::write(&jar, b"anything").unwrap();
+        assert!(verify_patched_jar(&real_shape_profile(None), &libraries).is_ok());
+        fs::remove_dir_all(libraries.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn verify_patched_jar_rejects_missing_file() {
+        let (libraries, _jar) = patched_dir("patched-missing");
+        let profile = real_shape_profile(Some(&sha1_text("x")));
+        let error = verify_patched_jar(&profile, &libraries).unwrap_err();
+        assert!(error.contains("未生成或校验不符"), "{error}");
+        assert!(error.contains("forge-1.20.1-47.4.0-client.jar"), "{error}");
+        fs::remove_dir_all(libraries.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn verify_patched_jar_rejects_sha_mismatch() {
+        let (libraries, jar) = patched_dir("patched-mismatch");
+        fs::write(&jar, b"corrupted").unwrap();
+        let profile = real_shape_profile(Some(&sha1_text("correct")));
+        let error = verify_patched_jar(&profile, &libraries).unwrap_err();
+        assert!(error.contains("未生成或校验不符"), "{error}");
+        fs::remove_dir_all(libraries.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn verify_patched_jar_rejects_missing_patched() {
+        let (libraries, _jar) = patched_dir("patched-nodata");
+        let no_data = json!({});
+        assert!(verify_patched_jar(&no_data, &libraries)
+            .unwrap_err()
+            .contains("data.PATCHED"));
+        let no_client = json!({ "data": {} });
+        assert!(verify_patched_jar(&no_client, &libraries).is_err());
+        fs::remove_dir_all(libraries.parent().unwrap()).unwrap();
     }
 }
