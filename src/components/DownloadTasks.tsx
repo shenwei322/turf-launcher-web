@@ -293,7 +293,7 @@ function TaskCard({ task, meta, Icon, onPause, onResume, onCancel }: TaskCardPro
 
         <div className="task-side">
           <svg className="task-spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden>
-            <path d={`M0,30 ${spark} L100,30 Z`} fill="rgba(63, 157, 87, 0.1)" stroke="none" />
+            <path d={`M0,30 ${spark} L100,30 Z`} className="task-spark-area" stroke="none" />
             <polyline points={spark} fill="none" stroke="currentColor" strokeWidth="1.6" />
           </svg>
           <span className="task-speed-value">

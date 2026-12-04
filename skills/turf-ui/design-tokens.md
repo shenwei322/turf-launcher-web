@@ -4,13 +4,15 @@
 
 ## 1 颜色与阴影变量（`:root`）
 
+### 1.1 基础色
+
 | 变量 | 值 | 用途 |
 |---|---|---|
 | `--bg` | `#f7f8fa` | 应用与标题栏底色 |
 | `--surface` | `#ffffff` | 卡片、输入、侧栏、按钮底 |
-| `--surface-2` | `#fafbfc` | 次级表面（仅 1 处使用） |
+| `--surface-2` | `#fafbfc` | 次级表面 |
 | `--line` | `#eaecef` | 卡片与菜单边框 |
-| `--line-strong` | `#dfe3e8` | 输入框、按钮边框 |
+| `--line-strong` | `#dfe3e8` | 输入框、按钮边框、开关关闭态 |
 | `--text` | `#15181d` | 主文字 |
 | `--muted` | `#667085` | 次要文字、非激活图标 |
 | `--dim` | `#98a1ae` | 提示、占位、弱化信息 |
@@ -20,17 +22,68 @@
 | `--warn` | `#b7791f` | 警告文字 |
 | `--warn-soft` | `#fdf6e7` | 警告浅底 |
 | `--danger` | `#c05555` | 危险文字与链接 |
+| `--danger-soft` | `#fdf0f0` | 危险浅底 |
+
+### 1.2 三元组（alpha 的唯一来源）
+
+强调色与中性墨色的各透明度**一律写成 `rgba(var(--accent-rgb), X)` / `rgba(var(--ink-rgb), X)`**，不要写 `rgba(63, 157, 87, X)` 这类字面量。`--accent-rgb` / `--accent-deep-rgb` / `--accent-on-soft` 由 `src/lib/appearance.ts` 的 `applyAppearance` 覆写，换主题色时全站跟随。
+
+| 变量 | 值 | 用途 |
+|---|---|---|
+| `--accent-rgb` | `63, 157, 87` | 强调色的所有 alpha（选中底、描边、焦点环、投影） |
+| `--accent-deep-rgb` | `45, 118, 63` | `.btn.primary` 投影 |
+| `--accent-on-soft` | `#6fae81` | 强调浅底上的次级文字（`.select-option.on`） |
+| `--ink-rgb` | `16, 24, 40` | 中性墨色的所有 alpha（描边、投影、悬浮底、遮罩） |
+| `--ink` | `#344054` | 按钮、下拉选项的常规文字色 |
+| `--dot-warn` | `#d9a441` | 体检警告态圆点 |
+| `--toast-info` / `--toast-success` / `--toast-error` | `#94a3b8` / `#4ade80` / `#f87171` | toast 深色底上的三态 |
+
+`applyAppearance` 对默认主题色直接写原值（`#2d763f` / `#6fae81`），自定义色才用 `mix` 推导——公式无法精确复现原值（最佳拟合仍差 2–10），默认外观必须逐像素不变。
+
+### 1.3 阴影与毛玻璃
+
+| 变量 | 值 | 用途 |
+|---|---|---|
 | `--shadow-sm` | `0 1px 2px rgba(16,24,40,.045)` | 按钮、卡片默认阴影 |
 | `--shadow-md` | `0 14px 34px rgba(16,24,40,.09)` | 浮层、启动条、toast |
 | `--shadow-side` | 内描边 + 右侧扩散 | 侧栏投影 |
+| `--glass-strong` | `rgba(255,255,255,.72)` | 卡片与面板底 |
+| `--glass-soft` | `rgba(255,255,255,.4)` | 弱化玻璃底 |
+| `--glass-line` | `rgba(255,255,255,.72)` | 玻璃表面描边 |
+| `--glass-filter` | `blur(20px) saturate(170%)` | 通用毛玻璃滤镜 |
+| `--glass-shadow-sm` | 外投影 + 顶部高光 | 玻璃卡片默认投影 |
+| `--glass-shadow` | 大外投影 + 顶部高光 | 玻璃浮层投影 |
 
-圆角变量三档：`--radius-sm: 8px`、`--radius-md: 10px`、`--radius-lg: 14px`。按钮、输入、下拉触发器、分段控件、导航项用 `--radius-sm`；菜单与浮层内块用 `--radius-md`；卡片、弹层、启动条用 `--radius-lg`。新代码用变量，不要写字面量。
+毛玻璃按「距内容远近」分四档，不要再逐处硬编码 `blur()` / `saturate()`：
 
-例外只留嵌套递减与专用件：`.segmented button` 与 `.select-option` 比容器小 1px（7px），`.avatar` 按 28px 尺寸取 6px，滚动条滑块 6px，`.running-count` 用 `999px` 胶囊。这些不要改成统一令牌，改了会丢层次。
+| 变量 | 值 | 用途 |
+|---|---|---|
+| `--blur-bar` | `blur(18px) saturate(160%)` | 标题栏、页内导航条、加载覆盖层 |
+| `--blur-panel` | `blur(28px) saturate(175%)` | 侧栏、启动条、大面板 |
+| `--blur-pop` | `blur(26px) saturate(180%)` | 下拉菜单、弹层、筛选浮层 |
+| `--blur-scrim` | `blur(8px) saturate(120%)` | 遮罩、拖放提示底 |
+
+例外：`.modal` 用 `blur(30px) saturate(180%)`（最上层浮层，刻意比 `--blur-pop` 更重）；`.update-modal` 是 `backdrop-filter: none` 的实心表面，属紧凑信息布局，不要并入毛玻璃。
+
+### 1.4 圆角
+
+`--radius-sm: 8px`、`--radius-md: 10px`、`--radius-xl: 12px`、`--radius-lg: 14px`、`--radius-pill: 999px`。
+
+按钮、输入、下拉触发器、分段控件、导航项、页内小控件用 `--radius-sm`；菜单与浮层内块用 `--radius-md`；实例/下载卡片层用 `--radius-xl`（12px 是该层用得最多的档位）；卡片、弹层、启动条用 `--radius-lg`；胶囊与进度条用 `--radius-pill`（取代原先散落的 `99px` / `999px`）。新代码用变量，不要写字面量。
+
+例外只留嵌套递减与微元素：比容器小 1px 的内嵌控件（`.segmented button` / `.select-option` / `.inst-menu button` 的 7px，以及 12px 容器内的 9px、13px 容器内的 11px 等）、`.avatar` 按 28px 尺寸取 6px、滚动条滑块 6px、进度轨道 2–3px、tag 与内联代码 5–6px、`.launch-orb-icon` 按 94px 尺寸取 26px、圆形用 `50%`。这些不要改成统一令牌，改了会丢层次。
+
+### 1.5 过渡与主题
 
 过渡变量：`--t-fast: 0.16s ease`（按钮、输入、行操作等即时反馈）、`--t-base: 0.2s ease`（开关等状态切换）。
 
-主题目前只有浅色，`color-scheme: light`。`index.html` 的 `<meta name="color-scheme" content="dark">` 与 CSS 不一致，属于待统一项；不要据此添加深色样式。
+主题目前只有浅色，`index.css` 的 `color-scheme: light` 与 `index.html` 的 `<meta name="color-scheme" content="light">` 已一致；不要据此添加深色样式。
+
+### 1.6 键盘焦点环
+
+`index.css` 末尾有统一的 `:focus-visible` 规则，覆盖 `button` / `a[href]` / `input` / `select` / `textarea` / `[tabindex]` / `[role="button"]`，样式为 `2px solid rgba(var(--accent-rgb), 0.42)` + `outline-offset: 2px`。新增可聚焦元素不需要单独写焦点环。
+
+两类有意排除：`.input:focus-visible`（已有描边与外发光，叠加会双层显影）与原生控件 `checkbox` / `radio` / `range` / `color` / `file`（自带焦点表现）。
 
 ## 2 尺寸与排版基线
 
@@ -80,6 +133,9 @@
 ## 6 硬约束
 
 - 新代码优先 `var(--*)`；允许复用既有 `#hex`（如 hover 底 `#f3f5f7`），但不新增近似色。
+- **带透明度的强调色与墨色必须写 `rgba(var(--accent-rgb), X)` / `rgba(var(--ink-rgb), X)`**，写 `rgba(63, 157, 87, X)` 字面量会让「设置 → 启动器外观」换色后该处停留在旧绿色。
+- 毛玻璃用 `--blur-bar` / `--blur-panel` / `--blur-pop` / `--blur-scrim` 四档，不写字面量 `blur()`。
+- SVG 里的强调色不要写 `fill="rgba(...)"` 属性（`var()` 在 presentation attribute 中不生效），改用 class + CSS 规则，见 `.task-spark-area`。
 - 不引入 Tailwind 调色板、CSS 变量主题切换框架、暗色模式半成品。
 - 不把颜色写进内联 `style`，除非是运行时计算值（见 `SettingsPage` 的 `rangeStyle`）。
 - 不在 `pages.css` 里定义与 `index.css` 同名的通用类。

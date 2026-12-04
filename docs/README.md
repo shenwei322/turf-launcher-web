@@ -45,6 +45,7 @@
 - [ADR-031：下载入口收敛为「安装到实例」](decisions/ADR-031-下载入口收敛为安装到实例.md) — 资源详情的「下载到文件夹」降为次要文字入口「仅下载文件」，卡片安装按钮语义与图标统一
 - [ADR-032：账户管理对齐 Qomicex 列表与详情](decisions/ADR-032-账户管理对齐Qomicex列表与详情.md) — 列表加筛选/搜索/星标，点行进入二级路由详情；引入 skinview3d 做 3D 皮肤，离线账户用内置默认皮肤；皮肤上传与披风明确未接入
 - [ADR-033：Forge/NeoForge 改为自行解包 installer 并执行后处理步骤](decisions/ADR-033-ForgeNeoForge改为自行解包installer并执行后处理步骤.md) — 不再运行 installer 进程，由启动器解包、落盘、下载两组库、执行 processors 并按 `PATCHED_SHA` 校验主 jar；补全校验去掉 4MB 体积阈值；已用 Forge 1.20.1-47.4.0 真实 installer 验证，未实际启动游戏
+- [ADR-035：外观 token 收敛与主题色全站生效](decisions/ADR-035-外观token收敛与主题色全站生效.md) — `:root` 补强调色/墨色三元组、毛玻璃四档、圆角五档；替换 64 处硬编码绿色与 79 处墨色，换主题色后全站跟随；补统一 `:focus-visible` 焦点环
 
 ## 验收
 
