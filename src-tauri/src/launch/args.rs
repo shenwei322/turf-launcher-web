@@ -521,6 +521,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "依赖 ../.tmp-verify 下的真实游戏目录，缺失时静默跳过；手动运行才有意义"]
     fn merge_fabric_profile_into_parent() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.tmp-verify/game");
         let parent = dir.join("versions/1.20.1/1.20.1.json");
@@ -570,6 +571,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要 TURF_TEST_GAME_DIR 指向已装 Forge 实例的游戏目录，缺失时静默跳过"]
     fn forge_arguments_expand_module_path() {
         let Ok(game_dir) = std::env::var("TURF_TEST_GAME_DIR") else {
             return;

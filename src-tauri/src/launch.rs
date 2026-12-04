@@ -166,27 +166,16 @@ fn game_log(game_dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// options.txt 是 Minecraft 的客户端设置；写入语言和引导标记后再启动。
+/// options.txt 是 Minecraft 的客户端设置；首次进入时补上语言与引导标记。
+/// 只补缺失的项，已存在的一律不动：玩家自己改过语言后再启动不该被改回去。
 fn ensure_chinese_language(game_root: &Path) -> Result<(), String> {
     let path = game_root.join("options.txt");
     let text = fs::read_to_string(&path).unwrap_or_default();
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let mut has_lang = false;
-    let mut has_onboard = false;
-
-    for line in &mut lines {
-        if line.starts_with("lang:") {
-            has_lang = true;
-            if line != "lang:zh_cn" {
-                *line = "lang:zh_cn".to_owned();
-            }
-        } else if line.starts_with("onboardAccessibility:") {
-            has_onboard = true;
-            if line != "onboardAccessibility:false" {
-                *line = "onboardAccessibility:false".to_owned();
-            }
-        }
-    }
+    let has_lang = lines.iter().any(|line| line.starts_with("lang:"));
+    let has_onboard = lines
+        .iter()
+        .any(|line| line.starts_with("onboardAccessibility:"));
 
     if !has_lang {
         lines.push("lang:zh_cn".to_owned());
@@ -305,12 +294,17 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn forces_chinese_language_and_skips_onboarding() {
+    fn options_dir(case: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join(format!("turf-options-{}", now_ms()));
+            .join(format!("turf-options-{}-{case}", now_ms()));
         fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn preserves_language_the_player_already_chose() {
+        let dir = options_dir("preserve");
         fs::write(
             dir.join("options.txt"),
             "lang:en_us\nonboardAccessibility:true\nfov:0.5\n",
@@ -320,10 +314,30 @@ mod tests {
         ensure_chinese_language(&dir).expect("write options");
 
         let text = fs::read_to_string(dir.join("options.txt")).expect("read options");
-        assert!(text.contains("lang:zh_cn"));
-        assert!(text.contains("onboardAccessibility:false"));
-        assert!(text.contains("fov:0.5"));
-        assert!(!text.contains("lang:en_us"));
+        assert!(text.contains("lang:en_us"), "玩家选的语言被改掉了：{text}");
+        assert!(
+            text.contains("onboardAccessibility:true"),
+            "玩家关掉的引导被改回来了：{text}"
+        );
+        assert!(text.contains("fov:0.5"), "其他设置不该被丢：{text}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fills_missing_language_and_onboarding() {
+        let dir = options_dir("fill");
+        fs::write(dir.join("options.txt"), "fov:0.5\n").expect("seed options");
+
+        ensure_chinese_language(&dir).expect("write options");
+
+        let text = fs::read_to_string(dir.join("options.txt")).expect("read options");
+        assert!(text.contains("lang:zh_cn"), "缺失的语言项应补上：{text}");
+        assert!(
+            text.contains("onboardAccessibility:false"),
+            "缺失的引导项应补上：{text}"
+        );
+        assert!(text.contains("fov:0.5"), "其他设置不该被丢：{text}");
 
         let _ = fs::remove_dir_all(&dir);
     }

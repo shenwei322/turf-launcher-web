@@ -228,8 +228,8 @@ const PAGE_SIZE = 20;
 const LOADERS: { id: string; label: string; note: string; available: boolean }[] = [
   { id: "fabric", label: "Fabric", note: "选择加载器版本后安装", available: true },
   { id: "quilt", label: "Quilt", note: "选择加载器版本后安装", available: true },
-  { id: "forge", label: "Forge", note: "调用官方安装器静默安装", available: true },
-  { id: "neoforge", label: "NeoForge", note: "调用官方安装器静默安装", available: true },
+  { id: "forge", label: "Forge", note: "选择加载器版本后安装", available: true },
+  { id: "neoforge", label: "NeoForge", note: "选择加载器版本后安装", available: true },
 ];
 
 function groupOf(version: VersionEntry): VersionGroup {
