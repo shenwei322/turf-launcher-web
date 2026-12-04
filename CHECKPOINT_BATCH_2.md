@@ -135,3 +135,77 @@ P3 无法编译，交付报告里的"能编译"只是逐行人工核对。实际
 - **未用真实的 Forge / NeoForge installer 跑过整条流程**。`install_profile.json` 的字段形状（`profileName`、`path`、`data.BINPATCH`、`processors[].jar` / `classpath` / `args` / `outputs`）仅来自文档与源码阅读。这是整个迁移最大的未知，需在阶段五用真实安装确认。若形状有出入，会在 `install_files` 里直接报错。
 - 未运行 `npm run lint` / `npm run build`：本批不涉及前端。
 - 真实安装时 processor 子进程的行为（退出码、输出文件）未经端到端观察。
+
+## 阶段五：真实安装验证（2026-12-03 追加）
+
+Batch 2 提交时"未验证"一节写明的风险（未用真实 installer 跑过）在阶段五兑现。以下为实际经过。
+
+### 方法
+
+- 隔离实验目录 `.tmp-migrate-lab`：只放原版 1.20.1 的 jar 与 json，`libraries` 为空。**没有用用户真实的 `.minecraft` 做实验**，原版文件只读复制进去。
+- 真实 installer：`https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.0/forge-1.20.1-47.4.0-installer.jar`，下载后只读查看其结构。
+- 验证命令：`TURF_TEST_GAME_DIR=<实验目录> cargo test --lib install_forge_into_temp_dir -- --ignored --nocapture`。
+- **不看 `ok` 就下结论**：每次都核对磁盘产物。第四次 `ok` 之后正是靠核对产物才发现缺 27 个库。
+
+### 五次尝试
+
+| 次 | 停在 | 根因 | 修法 |
+|---|---|---|---|
+| 0 | 未开始下载 | 测试夹具自身缺陷：`#[tokio::test]` 内又手建运行时 `block_on`，嵌套运行时报错。旧流程不需要 `Handle` 所以从未暴露 | 三条夹具改为直接 `.await`，断言未动 |
+| 1 | 档案名校验（79 秒） | 字段名是 `profile`，不是 `profileName` | 先读 `profile`，为空再读 `install.profileName` |
+| 2 | 第一个 processor（8 秒） | `{MAPPINGS}` 未替换、`[坐标]` 未展开 | 裸方括号坐标展开；`@zip`/`@txt` 后缀决定扩展名 |
+| 3 | 同一 processor（24 秒） | `expand_arg` 收到的是整个 profile，占位符在 `data` 之下，取不到 | 修正传入层级，抽 `expand_processor_args` |
+| 4 | `ok`，但产物缺 27 个库 | 两组库互不包含，只下了 processor 用的那组 | 并入 `version.json` 的运行时库 |
+| 5 | 通过（58.7 秒），产物完整 | — | — |
+
+### 第四次暴露的问题：装得上却启不动
+
+`install_profile.libraries`（36 条）供 **processor** 使用；`version.json` 的 `libraries`（29 条）供**游戏启动**使用。两者互不包含。官方 installer 进程两组都下；自行解包时最初只下了前者，于是版本 JSON 声明的 27 个运行时库在磁盘上不存在。
+
+测试断言只检查 `versions/<id>/<id>.json` 存在，所以它通过了。若不核对产物，这个缺陷会一直留到用户启动游戏时才暴露。
+
+### 产物核对（第五次之后）
+
+| 项 | 结果 |
+|---|---|
+| `forge-1.20.1-47.4.0-client.jar` | 4.8 MB，通过 `data.PATCHED_SHA` 校验（`verify_patched_jar` 通过才会走到断言） |
+| `client.lzma`、`forge-...-universal.jar` | 就位 |
+| 版本目录 | JSON 与原版 jar 副本，副本 SHA1 与原版一致（processors 从不修改它） |
+| `@` 后缀产物 | `.zip` 与 `.txt` 扩展名正确，另有 processor 新生成的 `mappings-merged.txt` |
+| 库 | 73 个文件，79.7 MB，运行时库缺失数 0（修复前 46 个、缺 27 个） |
+| 残留 | 无 `turf-installer`、无 `launcher_profiles.json`、无 `.part` |
+
+`launch::args` 的 `forge_arguments_expand_module_path` 对该实例通过，即启动链路能解析这份版本 JSON 并拼出 Forge 的模块参数。
+
+### 回滚得到端到端印证
+
+第 2 次失败发生在 processors 阶段，事后实验目录里 `versions/<forge 实例>/` 整个不存在、`turf-installer` 已清理，**没留半成品**。
+
+### 撤回的一个裁决
+
+第 2 次修复时主控裁定"无法解析的坐标必须报错"，理由是"坏数据不该静默漏给 Java"。第 3 次读了源码的规则才发现 Forge 自身是**"无法解析则原样保留"**——args 里本来就可能含不属于坐标的方括号内容，遇到就报错会把合法的 installer 判为失败。那个裁决是**没有依据的判断**，已改回。教训：在没有读到规则原文之前不要替上游做设计决定。
+
+### 让回归测试先证明自己有效
+
+第 3 个 bug 的回归测试 `expand_processor_args_resolves_placeholders_from_nested_data` 写完后，用**注入 bug** 的方式验证它：把 `data` 改回错误的层级，测试变红，失败输出里是 `"--output", "{MAPPINGS}"`——与真机上 Java 报的 `Output: {MAPPINGS}` 一致。确认后撤销注入。
+
+此前单测全绿而真机失败，根本原因就是测试用的是**自造的、形状恰好正确**的数据。此后新增的测试夹具按真实 installer 的形状构造。
+
+### 过程中主控的失误
+
+1. P5 子代理在阅读阶段即失败，未改任何文件；修复改由主控直接完成。P3 的 `data` 层级错位之所以单测未发现，正是因为参数拼装内联在 `install_files` 里无法单独测试——抽出 `expand_processor_args` 后才补上。
+2. 重置实验目录时把探测用的 installer 一并删了（写了 `$keepProbe` 变量却没用上），重新下载了一次。
+3. 一次 `edit` 里写出了一行不是 Rust 的内容，立即发现并改掉。
+4. 多次 `edit` 因凭记忆拼 `old_string` 而匹配失败，改为先读出确切文本再改。
+5. 一度过量词过滤把测试摘要行 `error: test failed` 当成编译错误，复核后确认无编译错误。
+
+### 过程中发现但未处理的既有问题
+
+- `forge_arguments_expand_module_path` **没有 `#[ignore]`**。环境变量缺失时它 `let Ok(...) = ... else { return }` 提前返回、什么都不断言，却显示为通过——全量测试里的 `150 passed` 有一个是它。既有的假绿测试，本次未处理。
+- 安装失败时已下载的库不回滚（P3 的设计：共享 `libraries` 不删以免伤及别的实例）。在真实 `.minecraft` 里理由成立，代价是失败会留下残留。第 2 次失败后留下了 36 个库。是否需要处理待评估。
+
+### 仍未验证
+
+- **未实际启动游戏进程**，只验证到启动参数拼装。
+- NeoForge 未用真实 installer 验证。`26.3` 需要 Java 21，本机 PATH 上只有 Java 17。
+- Legacy installer（1.12 及更早）未验证。
